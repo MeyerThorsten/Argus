@@ -18,7 +18,7 @@ import { showEntityInfo } from '../ui/entity-info-panel';
 // ── adsb.lol API (free, no key, CORS-friendly) ──
 // Also try ADS-B Exchange via RapidAPI if key is set
 
-const ADSB_LOL_MIL_URL = 'https://api.adsb.lol/v2/mil';
+const ADSB_LOL_MIL_URL = '/proxy/adsb-mil';
 const ADSB_RAPIDAPI_URL = 'https://adsbexchange-com1.p.rapidapi.com/v2/mil/';
 
 interface MilitaryAircraft {

@@ -186,7 +186,7 @@ export function initGoogleHUD(viewer: Viewer, overlay: HTMLElement): void {
   // Also set up periodic interval as fallback
   setInterval(() => {
     scheduleUpdate();
-  }, 3000);
+  }, 10000);
 
   // ── Click handler for info panel ──
   const handler = new ScreenSpaceEventHandler(viewer.scene.canvas);
@@ -266,11 +266,12 @@ async function handleGlobeClick(viewer: Viewer, screenPos: Cartesian2): Promise<
   infoPanel.style.top = `${Math.min(screenPos.y + 16, maxY)}px`;
   infoPanel.style.display = 'block';
 
-  // Fetch data in parallel
+  // Only fetch building insights when zoomed in close enough to see buildings
+  const camHeight = viewer.camera.positionCartographic.height;
   const [geocode, elevation, building] = await Promise.all([
     reverseGeocode(lat, lng),
     getElevation(lat, lng),
-    getBuildingInsights(lat, lng),
+    camHeight < 5000 ? getBuildingInsights(lat, lng) : Promise.resolve(null),
   ]);
 
   const heading = CesiumMath.toDegrees(viewer.camera.heading);

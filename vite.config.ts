@@ -23,5 +23,13 @@ export default defineConfig({
   },
   server: {
     open: true,
+    proxy: {
+      // Proxy military ADS-B requests to avoid CORS
+      '/proxy/adsb-mil': {
+        target: 'https://api.adsb.lol',
+        changeOrigin: true,
+        rewrite: (path) => path.replace('/proxy/adsb-mil', '/v2/mil'),
+      },
+    },
   },
 });

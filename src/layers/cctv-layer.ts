@@ -12,46 +12,45 @@ interface CCTVCamera {
   fov: number; // field of view in degrees
 }
 
-// Public CCTV cameras (Austin, TX traffic cams as example)
-// These are public traffic camera feeds that update ~1 frame/minute
-const AUSTIN_CAMERAS: CCTVCamera[] = [
+// Public CCTV cameras — NYC DOT traffic cams (reliable, CORS-friendly, JPEG snapshots)
+const NYC_CAMERAS: CCTVCamera[] = [
   {
-    id: 'aus-congress-6th',
-    name: 'Congress Ave & 6th St',
-    lat: 30.2676,
-    lng: -97.7431,
-    feedUrl: 'https://cctv.austintexas.gov/image/Congress_6th.jpg',
+    id: 'nyc-times-sq',
+    name: 'Times Square',
+    lat: 40.758,
+    lng: -73.9855,
+    feedUrl: 'https://webcams.nyctmc.org/api/cameras/f6b9c4ef-fc09-4558-a35e-979da820e563/image',
     heading: 180,
     pitch: -15,
     fov: 60,
   },
   {
-    id: 'aus-i35-riverside',
-    name: 'I-35 & Riverside',
-    lat: 30.2519,
-    lng: -97.7328,
-    feedUrl: 'https://cctv.austintexas.gov/image/I35_Riverside.jpg',
+    id: 'nyc-fdr-brooklyn',
+    name: 'FDR Dr @ Brooklyn Bridge',
+    lat: 40.7081,
+    lng: -73.9971,
+    feedUrl: 'https://webcams.nyctmc.org/api/cameras/9dcead49-4dbd-4dab-82db-3c03e286e712/image',
     heading: 0,
     pitch: -20,
     fov: 70,
   },
   {
-    id: 'aus-lamar-barton',
-    name: 'Lamar & Barton Springs',
-    lat: 30.2607,
-    lng: -97.7545,
-    feedUrl: 'https://cctv.austintexas.gov/image/Lamar_BartonSprings.jpg',
-    heading: 90,
+    id: 'nyc-lincoln-tunnel',
+    name: 'Lincoln Tunnel Approach',
+    lat: 40.7625,
+    lng: -73.9985,
+    feedUrl: 'https://webcams.nyctmc.org/api/cameras/3f7d0c49-84c5-42af-a764-e0d9a883ddba/image',
+    heading: 270,
     pitch: -10,
     fov: 65,
   },
   {
-    id: 'aus-mopac-360',
-    name: 'MoPac & 360',
-    lat: 30.3472,
-    lng: -97.7927,
-    feedUrl: 'https://cctv.austintexas.gov/image/MoPac_360.jpg',
-    heading: 270,
+    id: 'nyc-holland-tunnel',
+    name: 'Holland Tunnel Approach',
+    lat: 40.7265,
+    lng: -74.0094,
+    feedUrl: 'https://webcams.nyctmc.org/api/cameras/57074e82-1e64-4b78-8be0-8d4e370a8b28/image',
+    heading: 90,
     pitch: -25,
     fov: 60,
   },
@@ -66,7 +65,7 @@ export default class CCTVLayer implements DataLayer {
   private entities: Cesium.Entity[] = [];
   private billboards: Cesium.BillboardCollection | null = null;
   private labels: Cesium.LabelCollection | null = null;
-  private cameras: CCTVCamera[] = AUSTIN_CAMERAS;
+  private cameras: CCTVCamera[] = NYC_CAMERAS;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private imageCache: Map<string, HTMLCanvasElement> = new Map();
 

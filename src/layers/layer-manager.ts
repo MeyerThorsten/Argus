@@ -80,7 +80,7 @@ export function startUpdateLoop(): void {
   if (updateLoopRunning) return;
   updateLoopRunning = true;
 
-  // Tick every second, check which layers are due for update
+  // Tick every 5 seconds, check which layers are due for update
   updateIntervalId = setInterval(() => {
     const now = Date.now();
 
@@ -97,7 +97,7 @@ export function startUpdateLoop(): void {
         });
       }
     }
-  }, 1000);
+  }, 5000);
 
   console.log('%c[LAYER-MGR] Update loop started', 'color: #00ffaa;');
 }

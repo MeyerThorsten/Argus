@@ -17,8 +17,9 @@ let serverAvailable = true;
 let lastCheck = 0;
 
 async function checkServer(): Promise<boolean> {
-  // Recheck every 30s
-  if (Date.now() - lastCheck < 30_000) return serverAvailable;
+  // Recheck every 30s if up, every 5 min if down (reduces console noise)
+  const recheckInterval = serverAvailable ? 30_000 : 300_000;
+  if (Date.now() - lastCheck < recheckInterval) return serverAvailable;
   lastCheck = Date.now();
 
   try {

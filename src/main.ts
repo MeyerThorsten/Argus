@@ -68,7 +68,7 @@ async function boot(): Promise<void> {
   await initLayerManager(viewer);
 
   registerLayer(new SatelliteLayer(), 60_000);
-  registerLayer(new AircraftLayer(), 30_000); // OpenSky rate limit: 10s min
+  registerLayer(new AircraftLayer(), 60_000); // OpenSky free tier: heavily rate-limited
   registerLayer(new MilitaryLayer(), 15_000);
   registerLayer(new SeismicLayer(), 60_000);
 

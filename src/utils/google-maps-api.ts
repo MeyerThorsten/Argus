@@ -355,6 +355,7 @@ export async function getBuildingInsights(lat: number, lng: number): Promise<Bui
     const key = API_KEY();
     const url = `https://solar.googleapis.com/v1/buildingInsights:findClosest?location.latitude=${lat}&location.longitude=${lng}&requiredQuality=HIGH&key=${key}`;
     const response = await fetch(url);
+    // 404 = no building data at this location (ocean, rural area, etc.) — expected
     if (!response.ok) return null;
 
     const data = await response.json() as {
