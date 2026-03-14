@@ -1,0 +1,306 @@
+@import "tailwindcss";
+
+@theme {
+  --color-hud-bg: rgba(10, 10, 15, 0.85);
+  --color-hud-border: rgba(200, 170, 100, 0.25);
+  --color-hud-text: #c8aa64;
+  --color-hud-accent: #5cb8c4;
+  --color-hud-warn: #ff6600;
+  --color-hud-danger: #ff0044;
+  --color-hud-green: #00ff88;
+  --color-hud-dim: rgba(200, 170, 100, 0.5);
+  --color-classified: #c8aa64;
+  --color-active-mode: #5cb8c4;
+  --font-family-mono: 'Courier New', 'Consolas', monospace;
+}
+
+/* Cesium overrides */
+.cesium-viewer-bottom { display: none !important; }
+.cesium-viewer .cesium-widget-credits { font-size: 10px !important; opacity: 0.4; }
+
+/* ── Base HUD panel ── */
+.hud-panel {
+  background: var(--color-hud-bg);
+  border: 1px solid var(--color-hud-border);
+  backdrop-filter: blur(10px);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  color: var(--color-hud-text);
+}
+
+.hud-title {
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  font-size: 9px;
+  color: var(--color-hud-dim);
+  border-bottom: 1px solid var(--color-hud-border);
+  padding-bottom: 4px;
+  margin-bottom: 8px;
+}
+
+/* ── Viewport frame with corner brackets ── */
+.viewport-frame {
+  position: fixed;
+  inset: 8px;
+  pointer-events: none;
+  z-index: 5;
+  border: 1px solid rgba(200, 170, 100, 0.12);
+}
+
+.corner-bracket {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border-color: rgba(200, 170, 100, 0.4);
+  border-style: solid;
+}
+.corner-bracket.tl { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+.corner-bracket.tr { top: -1px; right: -1px; border-width: 2px 2px 0 0; }
+.corner-bracket.bl { bottom: -1px; left: -1px; border-width: 0 0 2px 2px; }
+.corner-bracket.br { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+
+/* ── Edge data strips (vertical text on sides) ── */
+.edge-strip {
+  position: fixed;
+  font-family: var(--font-family-mono);
+  font-size: 8px;
+  letter-spacing: 0.15em;
+  color: rgba(200, 170, 100, 0.25);
+  writing-mode: vertical-rl;
+  pointer-events: none;
+  z-index: 6;
+}
+.edge-strip.left {
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%) rotate(180deg);
+}
+.edge-strip.right {
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+/* ── REC indicator ── */
+@keyframes rec-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+.rec-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff0044;
+  margin-right: 6px;
+  animation: rec-blink 1s ease-in-out infinite;
+  box-shadow: 0 0 6px #ff0044;
+}
+
+/* ── Scanline overlay ── */
+.scanline-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(200, 170, 100, 0.008) 2px,
+    rgba(200, 170, 100, 0.008) 4px
+  );
+}
+
+/* ── Glow effects ── */
+.glow-text {
+  text-shadow: 0 0 6px currentColor, 0 0 12px currentColor;
+}
+
+.glow-border {
+  box-shadow: 0 0 8px rgba(200, 170, 100, 0.08), inset 0 0 8px rgba(200, 170, 100, 0.03);
+}
+
+/* ── ON/OFF toggle pill (WorldView style) ── */
+.toggle-pill {
+  font-family: var(--font-family-mono);
+  font-size: 8px;
+  letter-spacing: 0.1em;
+  padding: 2px 10px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: all 0.2s;
+  pointer-events: auto;
+  user-select: none;
+  font-weight: bold;
+}
+.toggle-pill.off {
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(200, 170, 100, 0.4);
+  border: 1px solid rgba(200, 170, 100, 0.15);
+}
+.toggle-pill.on {
+  background: rgba(92, 184, 196, 0.2);
+  color: #5cb8c4;
+  border: 1px solid rgba(92, 184, 196, 0.5);
+  box-shadow: 0 0 8px rgba(92, 184, 196, 0.15);
+}
+
+/* ── Location pills ── */
+.location-pill {
+  font-family: var(--font-family-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  padding: 4px 14px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.2s;
+  pointer-events: auto;
+  user-select: none;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(200, 170, 100, 0.6);
+  border: 1px solid rgba(200, 170, 100, 0.15);
+}
+.location-pill:hover {
+  background: rgba(200, 170, 100, 0.08);
+  color: var(--color-hud-text);
+}
+.location-pill.active {
+  background: rgba(92, 184, 196, 0.15);
+  color: #5cb8c4;
+  border-color: rgba(92, 184, 196, 0.4);
+}
+
+/* ── Slider styling ── */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  height: 4px;
+}
+input[type="range"]::-webkit-slider-track {
+  background: rgba(200, 170, 100, 0.15);
+  height: 2px;
+  border-radius: 1px;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  background: var(--color-hud-accent);
+  border-radius: 50%;
+  margin-top: -4px;
+  box-shadow: 0 0 6px var(--color-hud-accent);
+}
+
+/* ── Collapsible section header ── */
+.section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  pointer-events: auto;
+  padding: 4px 0;
+}
+.section-header .section-line {
+  flex: 1;
+  height: 1px;
+  background: var(--color-hud-border);
+}
+.section-header .section-toggle {
+  font-size: 10px;
+  color: var(--color-hud-dim);
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-hud-border);
+  border-radius: 3px;
+  transition: background 0.2s;
+}
+.section-header:hover .section-toggle {
+  background: rgba(200, 170, 100, 0.08);
+}
+
+/* ── Flying indicator ── */
+@keyframes pulse-glow {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+.flying-indicator {
+  animation: pulse-glow 1s ease-in-out infinite;
+}
+
+/* ── Branded title ── */
+.argus-title {
+  font-size: 22px;
+  font-weight: 300;
+  letter-spacing: 0.35em;
+  color: var(--color-hud-accent);
+  font-family: var(--font-family-mono);
+}
+.argus-subtitle {
+  font-size: 8px;
+  letter-spacing: 0.25em;
+  color: rgba(200, 170, 100, 0.35);
+  margin-top: 2px;
+}
+
+/* ── Entity info panel ── */
+#entity-info-panel {
+  max-height: calc(100vh - 200px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(200, 170, 100, 0.2) transparent;
+}
+#entity-info-panel::-webkit-scrollbar {
+  width: 4px;
+}
+#entity-info-panel::-webkit-scrollbar-track {
+  background: transparent;
+}
+#entity-info-panel::-webkit-scrollbar-thumb {
+  background: rgba(200, 170, 100, 0.2);
+  border-radius: 2px;
+}
+
+/* ── Timeline Panel ── */
+.timeline-btn {
+  background: none;
+  border: 1px solid rgba(200, 170, 100, 0.3);
+  color: var(--color-hud-text);
+  font-family: var(--font-family-mono);
+  font-size: 9px;
+  cursor: pointer;
+  padding: 2px 8px;
+  letter-spacing: 0.1em;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.timeline-btn:hover {
+  border-color: rgba(200, 170, 100, 0.6);
+  color: #fff;
+}
+
+#timeline-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--color-hud-accent);
+  cursor: pointer;
+  border: 1px solid rgba(200, 170, 100, 0.5);
+}
+
+#timeline-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--color-hud-accent);
+  cursor: pointer;
+  border: 1px solid rgba(200, 170, 100, 0.5);
+}

@@ -1,0 +1,32 @@
+{
+  "name": "argus",
+  "version": "1.0.0",
+  "description": "Browser-based real-time 3D intelligence dashboard",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "capture": "tsx server/index.ts",
+    "capture:bg": "nohup tsx server/index.ts > data/capture.log 2>&1 & echo $! > data/capture.pid && echo 'Capture server started (PID stored in data/capture.pid)'",
+    "capture:stop": "kill $(cat data/capture.pid 2>/dev/null) 2>/dev/null && rm -f data/capture.pid && echo 'Capture server stopped' || echo 'No running capture server found'"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.2.1",
+    "better-sqlite3": "^12.8.0",
+    "cesium": "^1.139.1",
+    "cors": "^2.8.6",
+    "dotenv": "^17.3.1",
+    "express": "^5.2.1",
+    "tailwindcss": "^4.2.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.0.0",
+    "vite-plugin-static-copy": "^3.0.0"
+  }
+}
