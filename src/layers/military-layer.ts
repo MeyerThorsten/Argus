@@ -14,12 +14,19 @@ import {
 } from 'cesium';
 import type { DataLayer } from '../types';
 import { showEntityInfo } from '../ui/entity-info-panel';
-
-// ── adsb.lol API (free, no key, CORS-friendly) ──
-// Also try ADS-B Exchange via RapidAPI if key is set
+import { LOCAL_API_BASE } from '../config/api';
+import { boundsToBbox, getViewBounds } from '../utils/view-bounds';
 
 const ADSB_LOL_MIL_URL = '/proxy/adsb-mil';
-const ADSB_RAPIDAPI_URL = 'https://adsbexchange-com1.p.rapidapi.com/v2/mil/';
+const OPENSKY_API_URL = 'https://opensky-network.org/api/states/all';
+const OPENSKY_TOKEN_URL = 'https://opensky-network.org/api/oauth/token';
+const MILITARY_CALLSIGN_PREFIXES = [
+  'RCH', 'REACH', 'MC', 'CNV', 'CMB', 'SAM', 'PAT', 'NATO', 'DUKE', 'QID',
+  'RRR', 'SHF', 'BOXER', 'LAGR', 'ASY', 'IAM', 'HAF', 'FAF', 'GAF', 'BAF',
+  'VM', 'NVY', 'HERKY', 'KING',
+];
+
+type MilitarySource = 'adsblol' | 'adsbexchange' | 'opensky';
 
 interface MilitaryAircraft {
   icao: string;
@@ -34,9 +41,26 @@ interface MilitaryAircraft {
   squawk?: string;
   dbFlags?: number;
   registration?: string;
+  source?: MilitarySource;
 }
 
-function parseADSBResponse(data: { ac?: unknown[] }): MilitaryAircraft[] {
+interface OpenSkyStateVector {
+  icao24: string;
+  callsign: string;
+  originCountry: string;
+  longitude: number | null;
+  latitude: number | null;
+  baroAltitude: number | null;
+  velocity: number | null;
+  trueTrack: number | null;
+  geoAltitude: number | null;
+  category: number | null;
+}
+
+let cachedToken: string | null = null;
+let tokenExpiry = 0;
+
+function parseADSBResponse(data: { ac?: unknown[] }, source: MilitarySource = 'adsblol'): MilitaryAircraft[] {
   if (!data.ac || !Array.isArray(data.ac)) return [];
 
   const results: MilitaryAircraft[] = [];
@@ -65,16 +89,102 @@ function parseADSBResponse(data: { ac?: unknown[] }): MilitaryAircraft[] {
       squawk: (a.squawk as string) || undefined,
       dbFlags: (a.dbFlags as number) || 0,
       registration: (a.r as string) || undefined,
+      source,
     });
   }
   return results;
+}
+
+function parseOpenSkyResponse(data: { states: unknown[] | null }): OpenSkyStateVector[] {
+  if (!data.states) return [];
+
+  const results: OpenSkyStateVector[] = [];
+  for (const state of data.states) {
+    const sv = state as (string | number | boolean | null)[];
+    if (!sv || sv.length < 17) continue;
+
+    const lat = sv[6] as number | null;
+    const lng = sv[5] as number | null;
+    if (lat == null || lng == null) continue;
+
+    results.push({
+      icao24: (sv[0] as string) || '',
+      callsign: ((sv[1] as string) || '').trim(),
+      originCountry: (sv[2] as string) || '',
+      longitude: lng,
+      latitude: lat,
+      baroAltitude: sv[7] as number | null,
+      velocity: sv[9] as number | null,
+      trueTrack: sv[10] as number | null,
+      geoAltitude: sv[13] as number | null,
+      category: typeof sv[17] === 'number' ? (sv[17] as number) : null,
+    });
+  }
+  return results;
+}
+
+function isLikelyMilitary(state: OpenSkyStateVector): boolean {
+  const callsign = state.callsign.replace(/\s+/g, '').toUpperCase();
+  if (!callsign) return false;
+  if (MILITARY_CALLSIGN_PREFIXES.some((prefix) => callsign.startsWith(prefix))) return true;
+  if ((state.category === 7 || state.category === 8) && callsign.length <= 7) return true;
+  return false;
+}
+
+function normalizeOpenSkyMilitary(state: OpenSkyStateVector): MilitaryAircraft | null {
+  if (state.latitude == null || state.longitude == null) return null;
+  const altitudeMeters = state.geoAltitude ?? state.baroAltitude ?? 0;
+  return {
+    icao: state.icao24,
+    callsign: state.callsign,
+    type: state.category === 8 ? 'ROTORCRAFT' : state.category === 7 ? 'HIGH-PERF' : 'UNKNOWN',
+    lat: state.latitude,
+    lng: state.longitude,
+    altitude: Math.round(altitudeMeters * 3.28084),
+    speed: Math.round((state.velocity ?? 0) * 1.94384),
+    heading: state.trueTrack ?? 0,
+    country: state.originCountry,
+    source: 'opensky',
+  };
+}
+
+async function getOAuth2Token(): Promise<string | null> {
+  const clientId = import.meta.env.VITE_OPENSKY_CLIENT_ID;
+  const clientSecret = import.meta.env.VITE_OPENSKY_CLIENT_SECRET;
+  if (!clientId || !clientSecret) return null;
+
+  if (cachedToken && Date.now() < tokenExpiry - 30000) {
+    return cachedToken;
+  }
+
+  try {
+    const body = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: clientId,
+      client_secret: clientSecret,
+    });
+
+    const response = await fetch(OPENSKY_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+
+    if (!response.ok) return null;
+    const data = await response.json() as { access_token: string; expires_in: number };
+    cachedToken = data.access_token;
+    tokenExpiry = Date.now() + data.expires_in * 1000;
+    return cachedToken;
+  } catch {
+    return null;
+  }
 }
 
 // ── Military Layer ──
 
 export default class MilitaryLayer implements DataLayer {
   readonly id = 'military';
-  readonly name = 'Military (ADS-B)';
+  readonly name = 'MILITARY AIR';
 
   private viewer: Viewer | null = null;
   private points: PointPrimitiveCollection | null = null;
@@ -87,6 +197,7 @@ export default class MilitaryLayer implements DataLayer {
   private selectedIndex = -1;
   private backoffUntil = 0;
   private consecutiveFailures = 0;
+  private activeSource: MilitarySource = 'adsblol';
 
   async init(viewer: Viewer): Promise<void> {
     this.viewer = viewer;
@@ -128,64 +239,32 @@ export default class MilitaryLayer implements DataLayer {
   async update(): Promise<void> {
     if (!this.viewer || !this.points || !this.labels) return;
 
-    // Exponential backoff
     if (Date.now() < this.backoffUntil) return;
 
-    let newAircraft: MilitaryAircraft[] = [];
-
-    // Try adsb.lol first (free, no key)
     try {
-      const response = await fetch(ADSB_LOL_MIL_URL);
-
-      if (response.status === 429) {
+      const newAircraft = await this.fetchActiveSourceAircraft();
+      if (newAircraft.length === 0) {
         this.consecutiveFailures++;
-        const backoffSec = Math.min(300, 30 * Math.pow(2, this.consecutiveFailures - 1));
-        this.backoffUntil = Date.now() + backoffSec * 1000;
-        console.warn(`[MILITARY] Rate limited — backing off ${backoffSec}s`);
+        console.warn(`[MILITARY] No data from ${this.activeSource}`);
         return;
       }
 
-      if (response.ok) {
-        const data = await response.json() as { ac?: unknown[] };
-        newAircraft = parseADSBResponse(data);
-      }
-    } catch {
-      // adsb.lol failed — try RapidAPI fallback
-    }
-
-    // Fallback: ADS-B Exchange via RapidAPI (if key is set)
-    if (newAircraft.length === 0) {
-      const apiKey = import.meta.env.VITE_ADSB_API_KEY;
-      if (apiKey) {
-        try {
-          const response = await fetch(ADSB_RAPIDAPI_URL, {
-            headers: {
-              'X-RapidAPI-Key': apiKey,
-              'X-RapidAPI-Host': 'adsbexchange-com1.p.rapidapi.com',
-            },
-          });
-          if (response.ok) {
-            const data = await response.json() as { ac?: unknown[] };
-            newAircraft = parseADSBResponse(data);
-          }
-        } catch {
-          // Both sources failed
-        }
-      }
-    }
-
-    if (newAircraft.length === 0) {
-      if (this.consecutiveFailures === 0) {
-        console.warn('[MILITARY] No data from any source');
+      this.consecutiveFailures = 0;
+      this.aircraft = newAircraft;
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'status' in err ? Number((err as { status?: unknown }).status) : 0;
+      if (status === 429) {
+        this.consecutiveFailures++;
+        const backoffSec = Math.min(300, 30 * Math.pow(2, this.consecutiveFailures - 1));
+        this.backoffUntil = Date.now() + backoffSec * 1000;
+        console.warn(`[MILITARY] ${this.activeSource} rate limited — backing off ${backoffSec}s`);
+        return;
       }
       this.consecutiveFailures++;
-      return; // keep existing data on screen
+      console.warn(`[MILITARY] ${this.activeSource} fetch error:`, err);
+      return;
     }
 
-    this.consecutiveFailures = 0;
-    this.aircraft = newAircraft;
-
-    // Don't overwrite historical view — data is still fetched for storage
     if (this.historicalMode) return;
 
     this.clearSelection();
@@ -233,6 +312,56 @@ export default class MilitaryLayer implements DataLayer {
     console.log(`%c[MILITARY] Updated: ${this.entityCount} military aircraft`, 'color: #ff6600;');
   }
 
+  private async fetchActiveSourceAircraft(): Promise<MilitaryAircraft[]> {
+    if (this.activeSource === 'adsblol') {
+      const response = await fetch(ADSB_LOL_MIL_URL);
+      if (response.status === 429) throw { status: 429 };
+      if (!response.ok) throw new Error(`adsb.lol fetch failed: ${response.status}`);
+      const data = await response.json() as { ac?: unknown[] };
+      return parseADSBResponse(data, 'adsblol');
+    }
+
+    if (this.activeSource === 'adsbexchange') {
+      const bounds = this.viewer ? getViewBounds(this.viewer) : null;
+      const query = bounds ? `&bbox=${boundsToBbox(bounds).join(',')}` : '';
+      const response = await fetch(`${LOCAL_API_BASE}/military/live?source=adsbexchange${query}&limit=400`);
+      if (response.status === 429) throw { status: 429 };
+      if (!response.ok) throw new Error(`ADS-B Exchange fetch failed: ${response.status}`);
+      const data = await response.json() as { aircraft?: MilitaryAircraft[] };
+      return data.aircraft ?? [];
+    }
+
+    return this.fetchOpenSkyMilitary();
+  }
+
+  private async fetchOpenSkyMilitary(): Promise<MilitaryAircraft[]> {
+    const headers: Record<string, string> = {};
+    const token = await getOAuth2Token();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const url = new URL(OPENSKY_API_URL);
+    const bounds = this.viewer ? getViewBounds(this.viewer) : null;
+    if (bounds) {
+      url.searchParams.set('lamin', `${bounds.south}`);
+      url.searchParams.set('lomin', `${bounds.west}`);
+      url.searchParams.set('lamax', `${bounds.north}`);
+      url.searchParams.set('lomax', `${bounds.east}`);
+    }
+    url.searchParams.set('extended', '1');
+
+    const response = await fetch(url.toString(), { headers });
+    if (response.status === 429) throw { status: 429 };
+    if (!response.ok) throw new Error(`OpenSky fetch failed: ${response.status}`);
+
+    const data = await response.json() as { states: unknown[] | null };
+    return parseOpenSkyResponse(data)
+      .filter(isLikelyMilitary)
+      .map((state) => normalizeOpenSkyMilitary(state))
+      .filter((state): state is MilitaryAircraft => state !== null);
+  }
+
   destroy(): void {
     if (this.handler) { this.handler.destroy(); this.handler = null; }
     if (this.viewer && this.points) this.viewer.scene.primitives.remove(this.points);
@@ -246,6 +375,32 @@ export default class MilitaryLayer implements DataLayer {
 
   isEnabled(): boolean { return this.enabled; }
   getEntityCount(): number { return this.entityCount; }
+
+  getAvailableSources(): string[] {
+    return ['adsblol', 'adsbexchange', 'opensky'];
+  }
+
+  getActiveSource(): string {
+    return this.activeSource;
+  }
+
+  async setActiveSource(sourceId: string): Promise<void> {
+    if (sourceId !== 'adsblol' && sourceId !== 'adsbexchange' && sourceId !== 'opensky') return;
+    if (sourceId === this.activeSource) return;
+
+    this.activeSource = sourceId;
+    this.backoffUntil = 0;
+    this.consecutiveFailures = 0;
+    this.aircraft = [];
+    this.entityCount = 0;
+    this.clearSelection();
+    this.points?.removeAll();
+    this.labels?.removeAll();
+
+    if (this.enabled) {
+      await this.update();
+    }
+  }
 
   getSnapshotData(): unknown[] {
     return this.aircraft
@@ -262,6 +417,7 @@ export default class MilitaryLayer implements DataLayer {
         country: ac.country,
         squawk: ac.squawk,
         registration: ac.registration,
+        source: ac.source ?? this.activeSource,
       }));
   }
 
@@ -410,6 +566,7 @@ export default class MilitaryLayer implements DataLayer {
       icon: '\uD83C\uDF96',
       color: '#ff6600',
       fields: [
+        { label: 'SOURCE', value: (ac.source ?? this.activeSource).toUpperCase(), accent: true },
         { label: 'AIRCRAFT TYPE', value: ac.type, accent: true },
         ...(ac.country ? [{ label: 'COUNTRY', value: ac.country, accent: true }] : []),
         { label: 'CALLSIGN', value: ac.callsign || '\u2014' },

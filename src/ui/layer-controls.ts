@@ -1,4 +1,11 @@
 import { toggleLayer, getAllLayers } from '../layers/layer-manager';
+import {
+  getLayerSourceOption,
+  getLayerSourceOptions,
+  getPrimarySourceLabel,
+  type LayerSourceOption,
+} from '../config/layer-sources';
+import type { DataLayer } from '../types';
 
 const LAYER_ICONS: Record<string, string> = {
   satellites: '🛰',
@@ -10,24 +17,18 @@ const LAYER_ICONS: Record<string, string> = {
   airquality: '🌫',
   places: '📍',
   weather: '🌤',
-};
-
-const LAYER_SOURCES: Record<string, string> = {
-  satellites: 'CelesTrak',
-  aircraft: 'OpenSky Network',
-  military: 'adsb.lol',
-  seismic: 'USGS',
-  traffic: 'OpenStreetMap',
-  cctv: 'Public feeds',
-  airquality: 'Google Air Quality',
-  places: 'Google Places',
-  weather: 'Open-Meteo',
+  alerts: '⚠',
+  eonet: '🌎',
+  watercams: '🌊',
+  ships: '⛴',
 };
 
 let panelEl: HTMLElement | null = null;
 let listEl: HTMLElement | null = null;
 let updateIntervalId: ReturnType<typeof setInterval> | null = null;
 let collapsed = false;
+
+type SourceSelectableLayer = DataLayer & Required<Pick<DataLayer, 'getActiveSource' | 'setActiveSource'>>;
 
 export function initLayerControls(overlay: HTMLElement): void {
   panelEl = document.createElement('div');
@@ -115,9 +116,14 @@ function renderLayers(): void {
       letter-spacing: 0.05em;
       margin-top: 1px;
     `;
-    sourceRow.textContent = `${LAYER_SOURCES[layer.id] || 'unknown'}`;
+    sourceRow.textContent = getCurrentSourceLabel(layer);
     sourceRow.setAttribute('data-source', '');
     info.appendChild(sourceRow);
+
+    const options = getLayerSourceOptions(layer.id);
+    if (options.length > 0) {
+      info.appendChild(renderSourceOptions(layer, options));
+    }
 
     row.appendChild(info);
 
@@ -146,8 +152,45 @@ function renderLayers(): void {
     });
     row.appendChild(pill);
 
+    row.setAttribute('data-active-source', getCurrentSourceId(layer));
     listEl.appendChild(row);
   }
+}
+
+function renderSourceOptions(layer: DataLayer, options: LayerSourceOption[]): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;';
+  const selectable = supportsSourceSelection(layer);
+  const activeSource = selectable ? layer.getActiveSource() : null;
+
+  for (const option of options) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `source-chip source-${option.status}${selectable ? ' selectable' : ''}${option.id === activeSource ? ' active' : ''}`;
+    chip.textContent = option.name;
+    chip.title = option.note ? `${option.name}: ${option.note}` : option.name;
+    chip.disabled = selectable && option.id === activeSource;
+
+    if (selectable) {
+      chip.addEventListener('click', async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (option.id === layer.getActiveSource()) return;
+        chip.classList.add('pending');
+        try {
+          await layer.setActiveSource(option.id);
+          renderLayers();
+        } catch (err) {
+          console.warn(`[LAYERS] Failed to switch ${layer.id} source to ${option.id}:`, err);
+          chip.classList.remove('pending');
+        }
+      });
+    }
+
+    wrap.appendChild(chip);
+  }
+
+  return wrap;
 }
 
 function updateLayers(): void {
@@ -175,6 +218,17 @@ function updateLayers(): void {
       pill.className = `toggle-pill ${layer.isEnabled() ? 'on' : 'off'}`;
       pill.textContent = layer.isEnabled() ? 'ON' : 'OFF';
     }
+
+    const activeSource = getCurrentSourceId(layer);
+    if (row.getAttribute('data-active-source') !== activeSource) {
+      renderLayers();
+      return;
+    }
+
+    const sourceEl = row.querySelector('[data-source]') as HTMLElement;
+    if (sourceEl) {
+      sourceEl.textContent = getCurrentSourceLabel(layer);
+    }
   }
 }
 
@@ -192,4 +246,20 @@ export function destroyLayerControls(): void {
     panelEl.parentElement.removeChild(panelEl);
   }
   panelEl = null;
+}
+
+function supportsSourceSelection(layer: DataLayer): layer is SourceSelectableLayer {
+  return typeof layer.getActiveSource === 'function' && typeof layer.setActiveSource === 'function';
+}
+
+function getCurrentSourceId(layer: DataLayer): string {
+  if (typeof layer.getActiveSource === 'function') {
+    return layer.getActiveSource() ?? '';
+  }
+  return '';
+}
+
+function getCurrentSourceLabel(layer: DataLayer): string {
+  const activeOption = getLayerSourceOption(layer.id, getCurrentSourceId(layer));
+  return activeOption?.name ?? getPrimarySourceLabel(layer.id);
 }

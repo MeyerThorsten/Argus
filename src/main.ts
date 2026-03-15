@@ -31,6 +31,10 @@ import { initGoogleHUD } from './ui/google-hud';
 // Weather
 import WeatherLayer from './layers/weather-layer';
 import { initWeatherPanel } from './ui/weather-panel';
+import NWSAlertsLayer from './layers/nws-alerts-layer';
+import EONETLayer from './layers/eonet-layer';
+import USGSWaterCamerasLayer from './layers/usgs-water-cameras-layer';
+import MaritimeLayer from './layers/maritime-layer';
 
 // Historical Data & Timeline
 import { initHistoricalDB } from './utils/historical-db';
@@ -79,14 +83,18 @@ async function boot(): Promise<void> {
   // ── Google Maps API Enhanced Layers ──
   registerLayer(new AirQualityLayer(), 300_000); // 5 min
   registerLayer(new PlacesLayer(), 0); // Self-managed via camera events
+  registerLayer(new WeatherLayer(), 600_000); // 10 min
+
+  // ── First-pass public intel layers ──
+  registerLayer(new NWSAlertsLayer(), 120_000);
+  registerLayer(new EONETLayer(), 300_000);
+  registerLayer(new USGSWaterCamerasLayer(), 300_000);
+  registerLayer(new MaritimeLayer(), 30_000);
 
   initLayerControls(overlay);
   startUpdateLoop();
 
-  // ── Weather Layer ──
-  registerLayer(new WeatherLayer(), 600_000); // 10 min
-
-  // ── Google Maps API HUD (reverse geocoding, elevation, click info) ──
+  // ── Google Maps API HUD (passive reverse geocoding + elevation) ──
   initGoogleHUD(viewer, overlay);
 
   // ── Weather Panel ──

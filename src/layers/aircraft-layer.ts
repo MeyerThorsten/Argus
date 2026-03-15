@@ -14,6 +14,8 @@ import {
 } from 'cesium';
 import type { DataLayer } from '../types';
 import { showEntityInfo } from '../ui/entity-info-panel';
+import { LOCAL_API_BASE } from '../config/api';
+import { boundsToBbox, getViewBounds } from '../utils/view-bounds';
 
 // ── OpenSky API ──
 
@@ -34,6 +36,17 @@ interface StateVector {
   verticalRate: number | null;
   geoAltitude: number | null;
   lastContact: number | null;
+  registration?: string;
+  type?: string;
+  category?: number | null;
+  dbFlags?: number;
+  source?: 'opensky' | 'adsbexchange' | 'aviationedge';
+}
+
+type AircraftSource = 'opensky' | 'adsbexchange' | 'aviationedge';
+
+interface ProviderAircraftResponse {
+  aircraft?: StateVector[];
 }
 
 function parseStateVectors(data: { states: unknown[] | null }): StateVector[] {
@@ -61,6 +74,8 @@ function parseStateVectors(data: { states: unknown[] | null }): StateVector[] {
       verticalRate: sv[11] as number | null,
       geoAltitude: sv[13] as number | null,
       lastContact: sv[4] as number | null,
+      category: typeof sv[17] === 'number' ? (sv[17] as number) : null,
+      source: 'opensky',
     });
   }
   return results;
@@ -109,7 +124,7 @@ async function getOAuth2Token(): Promise<string | null> {
 
 export default class AircraftLayer implements DataLayer {
   readonly id = 'aircraft';
-  readonly name = 'Aircraft (OpenSky)';
+  readonly name = 'AIR TRAFFIC';
 
   private viewer: Viewer | null = null;
   private points: PointPrimitiveCollection | null = null;
@@ -122,6 +137,7 @@ export default class AircraftLayer implements DataLayer {
   private selectedIndex = -1;
   private backoffUntil = 0;
   private consecutiveFailures = 0;
+  private activeSource: AircraftSource = 'opensky';
 
   async init(viewer: Viewer): Promise<void> {
     this.viewer = viewer;
@@ -163,46 +179,29 @@ export default class AircraftLayer implements DataLayer {
   async update(): Promise<void> {
     if (!this.viewer || !this.points || !this.labels) return;
 
-    // Exponential backoff on repeated failures
     if (Date.now() < this.backoffUntil) return;
 
     try {
-      const headers: Record<string, string> = {};
-      const token = await getOAuth2Token();
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
+      const newVectors = await this.fetchActiveSourceVectors();
+      if (newVectors.length === 0) return;
 
-      const response = await fetch(OPENSKY_API_URL, { headers });
-
-      if (response.status === 429) {
-        // Exponential backoff: 30s, 60s, 120s, 240s, max 5min
-        this.consecutiveFailures++;
-        const backoffSec = Math.min(300, 30 * Math.pow(2, this.consecutiveFailures - 1));
-        this.backoffUntil = Date.now() + backoffSec * 1000;
-        console.warn(`[AIRCRAFT] Rate limited (429) — backing off ${backoffSec}s`);
-        return; // keep existing data on screen
-      }
-
-      if (!response.ok) {
-        this.consecutiveFailures++;
-        console.warn(`[AIRCRAFT] Fetch failed: ${response.status}`);
-        return;
-      }
-
-      const data = await response.json() as { states: unknown[] | null };
-      const newVectors = parseStateVectors(data);
-
-      if (newVectors.length === 0) return; // keep existing data
       this.consecutiveFailures = 0;
       this.stateVectors = newVectors;
     } catch (err) {
+      const status = typeof err === 'object' && err && 'status' in err ? Number((err as { status?: unknown }).status) : 0;
+      if (status === 429) {
+        this.consecutiveFailures++;
+        const backoffSec = Math.min(300, 30 * Math.pow(2, this.consecutiveFailures - 1));
+        this.backoffUntil = Date.now() + backoffSec * 1000;
+        console.warn(`[AIRCRAFT] ${this.activeSource} rate limited — backing off ${backoffSec}s`);
+        return;
+      }
+
       this.consecutiveFailures++;
-      console.warn('[AIRCRAFT] Fetch error:', err);
+      console.warn(`[AIRCRAFT] ${this.activeSource} fetch error:`, err);
       return;
     }
 
-    // Don't overwrite historical view — data is still fetched for storage
     if (this.historicalMode) return;
 
     this.clearSelection();
@@ -246,6 +245,50 @@ export default class AircraftLayer implements DataLayer {
     console.log(`%c[AIRCRAFT] Updated: ${this.entityCount} aircraft`, 'color: #00ff88;');
   }
 
+  private async fetchActiveSourceVectors(): Promise<StateVector[]> {
+    if (this.activeSource === 'opensky') {
+      return this.fetchOpenSkyVectors();
+    }
+    return this.fetchServerVectors(this.activeSource);
+  }
+
+  private async fetchOpenSkyVectors(): Promise<StateVector[]> {
+    const headers: Record<string, string> = {};
+    const token = await getOAuth2Token();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const response = await fetch(OPENSKY_API_URL, { headers });
+    if (response.status === 429) {
+      throw { status: 429 };
+    }
+    if (!response.ok) {
+      throw new Error(`OpenSky fetch failed: ${response.status}`);
+    }
+
+    const data = await response.json() as { states: unknown[] | null };
+    return parseStateVectors(data);
+  }
+
+  private async fetchServerVectors(source: 'adsbexchange' | 'aviationedge'): Promise<StateVector[]> {
+    const bounds = this.viewer ? getViewBounds(this.viewer) : null;
+    const query = bounds ? `&bbox=${boundsToBbox(bounds).join(',')}` : '';
+    const response = await fetch(`${LOCAL_API_BASE}/aircraft/live?source=${source}${query}&limit=600`);
+    if (response.status === 429) {
+      throw { status: 429 };
+    }
+    if (!response.ok) {
+      throw new Error(`${source} fetch failed: ${response.status}`);
+    }
+
+    const data = await response.json() as ProviderAircraftResponse;
+    return (data.aircraft ?? []).map((row) => ({
+      ...row,
+      source,
+    }));
+  }
+
   destroy(): void {
     if (this.handler) { this.handler.destroy(); this.handler = null; }
     if (this.viewer && this.points) this.viewer.scene.primitives.remove(this.points);
@@ -260,6 +303,32 @@ export default class AircraftLayer implements DataLayer {
   isEnabled(): boolean { return this.enabled; }
   getEntityCount(): number { return this.entityCount; }
 
+  getAvailableSources(): string[] {
+    return ['opensky', 'adsbexchange', 'aviationedge'];
+  }
+
+  getActiveSource(): string {
+    return this.activeSource;
+  }
+
+  async setActiveSource(sourceId: string): Promise<void> {
+    if (sourceId !== 'opensky' && sourceId !== 'adsbexchange' && sourceId !== 'aviationedge') return;
+    if (sourceId === this.activeSource) return;
+
+    this.activeSource = sourceId;
+    this.backoffUntil = 0;
+    this.consecutiveFailures = 0;
+    this.stateVectors = [];
+    this.entityCount = 0;
+    this.clearSelection();
+    this.points?.removeAll();
+    this.labels?.removeAll();
+
+    if (this.enabled) {
+      await this.update();
+    }
+  }
+
   getSnapshotData(): unknown[] {
     return this.stateVectors
       .filter((sv) => !sv.onGround && sv.longitude != null && sv.latitude != null)
@@ -273,6 +342,9 @@ export default class AircraftLayer implements DataLayer {
         speed: sv.velocity,
         heading: sv.trueTrack,
         verticalRate: sv.verticalRate,
+        source: sv.source ?? this.activeSource,
+        registration: sv.registration,
+        type: sv.type,
       }));
   }
 
@@ -398,12 +470,15 @@ export default class AircraftLayer implements DataLayer {
 
     showEntityInfo({
       title: sv.callsign || sv.icao24,
-      subtitle: sv.callsign ? sv.icao24.toUpperCase() : undefined,
+      subtitle: sv.callsign ? sv.icao24.toUpperCase() : (sv.type || undefined),
       icon: '\u2708',
       color: '#00ff88',
       fields: [
+        { label: 'SOURCE', value: (sv.source ?? this.activeSource).toUpperCase(), accent: true },
         { label: 'COUNTRY', value: sv.originCountry, accent: true },
         { label: 'ICAO24', value: sv.icao24.toUpperCase() },
+        ...(sv.type ? [{ label: 'TYPE', value: sv.type }] : []),
+        ...(sv.registration ? [{ label: 'REG', value: sv.registration }] : []),
         { label: 'ALTITUDE', value: `${altFt.toLocaleString()} ft (FL${Math.round(altFt / 100)})` },
         { label: 'SPEED', value: `${speedKnots} kts / ${speedKmh} km/h` },
         { label: 'HEADING', value: sv.trueTrack != null ? `${sv.trueTrack.toFixed(1)}\u00b0` : '\u2014' },

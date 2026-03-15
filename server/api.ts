@@ -11,6 +11,16 @@ import {
   compact,
   type StoreName,
 } from './db.js';
+import { getAisShips, getAisStatus } from './ais.js';
+import {
+  fetch511NyCameras,
+  fetchAircraftFeed,
+  fetchMilitaryFeed,
+  fetchTomTomTraffic,
+  getProviderErrorMessage,
+  getProviderErrorStatus,
+  parseBoundingBox,
+} from './providers.js';
 
 const VALID_STORES: StoreName[] = ['satellites', 'aircraft', 'military'];
 
@@ -32,6 +42,114 @@ export function createAPI(port: number = 3001): express.Express {
   app.get('/api/stats', (_req, res) => {
     const stats = getStorageStats();
     res.json({ ...stats, dbSize: getDatabaseSize() });
+  });
+
+  app.get('/api/ais/status', (_req, res) => {
+    res.json(getAisStatus());
+  });
+
+  app.get('/api/ais/ships', (req, res) => {
+    const rawBbox = String(req.query.bbox || '');
+    const parts = rawBbox.split(',').map((part) => Number.parseFloat(part));
+    if (parts.length !== 4 || parts.some((part) => !Number.isFinite(part))) {
+      res.status(400).json({ error: 'bbox query must be west,south,east,north' });
+      return;
+    }
+
+    const [west, south, east, north] = parts;
+    const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || '250'), 10) || 250, 1), 1000);
+    const status = getAisStatus();
+    const ships = getAisShips({ west, south, east, north }, limit);
+
+    res.json({
+      ...status,
+      requestedBox: { west, south, east, north },
+      count: ships.length,
+      ships,
+    });
+  });
+
+  app.get('/api/traffic/tomtom', async (req, res) => {
+    const lat = Number.parseFloat(String(req.query.lat || ''));
+    const lng = Number.parseFloat(String(req.query.lng || ''));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      res.status(400).json({ error: 'lat and lng are required numeric query params' });
+      return;
+    }
+
+    const radiusKm = Math.max(2, Math.min(Number.parseFloat(String(req.query.radiusKm || '8')) || 8, 30));
+    const sampleCount = Math.max(5, Math.min(Number.parseInt(String(req.query.samples || '9'), 10) || 9, 16));
+
+    try {
+      const segments = await fetchTomTomTraffic(lat, lng, radiusKm, sampleCount);
+      res.json({
+        source: 'tomtom',
+        lat,
+        lng,
+        radiusKm,
+        count: segments.length,
+        segments,
+      });
+    } catch (error) {
+      res.status(getProviderErrorStatus(error)).json({ error: getProviderErrorMessage(error) });
+    }
+  });
+
+  app.get('/api/cctv/511ny', async (req, res) => {
+    try {
+      const bbox = parseBoundingBox(String(req.query.bbox || ''));
+      const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || '200'), 10) || 200, 1), 500);
+      const cameras = await fetch511NyCameras(bbox, limit);
+      res.json({
+        source: '511ny',
+        count: cameras.length,
+        cameras,
+      });
+    } catch (error) {
+      res.status(getProviderErrorStatus(error)).json({ error: getProviderErrorMessage(error) });
+    }
+  });
+
+  app.get('/api/aircraft/live', async (req, res) => {
+    const source = String(req.query.source || 'opensky');
+    if (source !== 'adsbexchange' && source !== 'aviationedge') {
+      res.status(400).json({ error: 'source must be adsbexchange or aviationedge' });
+      return;
+    }
+
+    try {
+      const bbox = parseBoundingBox(String(req.query.bbox || ''));
+      const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || '400'), 10) || 400, 1), 1200);
+      const aircraft = await fetchAircraftFeed(source, bbox, limit);
+      res.json({
+        source,
+        count: aircraft.length,
+        aircraft,
+      });
+    } catch (error) {
+      res.status(getProviderErrorStatus(error)).json({ error: getProviderErrorMessage(error) });
+    }
+  });
+
+  app.get('/api/military/live', async (req, res) => {
+    const source = String(req.query.source || 'adsbexchange');
+    if (source !== 'adsbexchange') {
+      res.status(400).json({ error: 'source must be adsbexchange' });
+      return;
+    }
+
+    try {
+      const bbox = parseBoundingBox(String(req.query.bbox || ''));
+      const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || '300'), 10) || 300, 1), 1000);
+      const aircraft = await fetchMilitaryFeed(source, bbox, limit);
+      res.json({
+        source,
+        count: aircraft.length,
+        aircraft,
+      });
+    } catch (error) {
+      res.status(getProviderErrorStatus(error)).json({ error: getProviderErrorMessage(error) });
+    }
   });
 
   // ── Get snapshots in time range ──
@@ -95,6 +213,12 @@ export function createAPI(port: number = 3001): express.Express {
     console.log(`[API] Endpoints:`);
     console.log(`  GET  /api/health`);
     console.log(`  GET  /api/stats`);
+    console.log(`  GET  /api/ais/status`);
+    console.log(`  GET  /api/ais/ships?bbox=west,south,east,north&limit=`);
+    console.log(`  GET  /api/traffic/tomtom?lat=&lng=&radiusKm=&samples=`);
+    console.log(`  GET  /api/cctv/511ny?bbox=west,south,east,north&limit=`);
+    console.log(`  GET  /api/aircraft/live?source=adsbexchange|aviationedge&bbox=&limit=`);
+    console.log(`  GET  /api/military/live?source=adsbexchange&bbox=&limit=`);
     console.log(`  GET  /api/snapshots/:store?from=&to=&limit=`);
     console.log(`  GET  /api/snapshot/:store?at=`);
     console.log(`  POST /api/compact`);

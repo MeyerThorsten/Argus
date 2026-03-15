@@ -1,5 +1,10 @@
 import * as Cesium from 'cesium';
 import type { DataLayer } from '../types';
+import { LOCAL_API_BASE } from '../config/api';
+import { getTrafficConditions } from '../utils/google-maps-api';
+import { getViewBounds, getViewRadiusKm, getViewerCenterLatLng } from '../utils/view-bounds';
+
+type TrafficSource = 'osm' | 'google-routes' | 'tomtom';
 
 interface RoadSegment {
   coords: [number, number][];
@@ -8,22 +13,35 @@ interface RoadSegment {
 
 interface Particle {
   segmentIndex: number;
-  progress: number; // 0-1 along segment
+  progress: number;
   speed: number;
   pointIndex: number;
 }
 
+interface TomTomSegment {
+  id: string;
+  lat: number;
+  lng: number;
+  currentSpeed: number;
+  freeFlowSpeed: number;
+  currentTravelTime: number | null;
+  freeFlowTravelTime: number | null;
+  confidence: number | null;
+  roadClosure: boolean;
+  coordinates: Array<{ lat: number; lng: number }>;
+}
+
 const PRIMARY_ROAD_TYPES = ['motorway', 'trunk', 'primary', 'secondary'];
 const SECONDARY_ROAD_TYPES = ['tertiary', 'residential', 'unclassified'];
-
 const MAX_PRIMARY_PARTICLES = 5000;
 const MAX_SECONDARY_PARTICLES = 3000;
+const MAX_ALT_KM = 80;
+const DEBOUNCE_MS = 3000;
+const MIN_MOVE_DEG = 0.02;
+const PROBE_REFRESH_MS = 60_000;
+
 const PARTICLE_COLOR_PRIMARY = Cesium.Color.fromCssColorString('#00ffaa').withAlpha(0.8);
 const PARTICLE_COLOR_SECONDARY = Cesium.Color.fromCssColorString('#00ff66').withAlpha(0.5);
-
-const MAX_ALT_KM = 80; // Only show traffic below 80km altitude
-const DEBOUNCE_MS = 3000; // Wait 3s after camera stops before reloading
-const MIN_MOVE_DEG = 0.02; // ~2km movement threshold to reload
 
 export default class TrafficLayer implements DataLayer {
   id = 'traffic';
@@ -32,6 +50,7 @@ export default class TrafficLayer implements DataLayer {
   private viewer: Cesium.Viewer | null = null;
   private enabled = false;
   private points: Cesium.PointPrimitiveCollection | null = null;
+  private lines: Cesium.PolylineCollection | null = null;
   private roads: RoadSegment[] = [];
   private particles: Particle[] = [];
   private animFrameId: number | null = null;
@@ -40,32 +59,44 @@ export default class TrafficLayer implements DataLayer {
   private loadingPhase: 'idle' | 'primary' | 'secondary' | 'done' = 'idle';
   private cameraChangeRemover: (() => void) | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private renderedCount = 0;
+  private lastProbeRefreshAt = 0;
+  private activeSource: TrafficSource = 'osm';
 
   async init(viewer: Cesium.Viewer): Promise<void> {
     this.viewer = viewer;
     this.points = new Cesium.PointPrimitiveCollection();
+    this.lines = new Cesium.PolylineCollection();
     viewer.scene.primitives.add(this.points);
+    viewer.scene.primitives.add(this.lines);
     this.points.show = false;
+    this.lines.show = false;
   }
 
   enable(): void {
     this.enabled = true;
     if (this.points) this.points.show = true;
+    if (this.lines) this.lines.show = true;
     this.startListening();
-    this.startAnimation();
-    // Trigger initial load based on current camera position
+    if (this.activeSource === 'osm') this.startAnimation();
     this.onCameraChanged();
   }
 
   disable(): void {
     this.enabled = false;
     if (this.points) this.points.show = false;
+    if (this.lines) this.lines.show = false;
     this.stopAnimation();
     this.stopListening();
   }
 
   async update(): Promise<void> {
-    // Traffic layer updates via animation loop + camera listener, not polling
+    if (!this.enabled || this.activeSource === 'osm') return;
+    if (Date.now() - this.lastProbeRefreshAt < PROBE_REFRESH_MS) return;
+
+    const center = this.viewer ? getViewerCenterLatLng(this.viewer) : null;
+    if (!center) return;
+    this.reloadForCity(center.lat, center.lng);
   }
 
   destroy(): void {
@@ -73,8 +104,12 @@ export default class TrafficLayer implements DataLayer {
     this.stopListening();
     if (this.points && this.viewer) {
       this.viewer.scene.primitives.remove(this.points);
-      this.points = null;
     }
+    if (this.lines && this.viewer) {
+      this.viewer.scene.primitives.remove(this.lines);
+    }
+    this.points = null;
+    this.lines = null;
   }
 
   isEnabled(): boolean {
@@ -82,24 +117,54 @@ export default class TrafficLayer implements DataLayer {
   }
 
   getEntityCount(): number {
-    return this.particles.length;
+    return this.activeSource === 'osm' ? this.particles.length : this.renderedCount;
+  }
+
+  getAvailableSources(): string[] {
+    return ['osm', 'google-routes', 'tomtom'];
+  }
+
+  getActiveSource(): string {
+    return this.activeSource;
+  }
+
+  async setActiveSource(sourceId: string): Promise<void> {
+    if (sourceId !== 'osm' && sourceId !== 'google-routes' && sourceId !== 'tomtom') return;
+    if (sourceId === this.activeSource) return;
+
+    this.activeSource = sourceId;
+    this.clearRenderedData();
+    if (this.activeSource === 'osm') this.startAnimation();
+    else this.stopAnimation();
+
+    if (this.enabled) {
+      const center = this.viewer ? getViewerCenterLatLng(this.viewer) : null;
+      if (center) this.reloadForCity(center.lat, center.lng);
+    }
   }
 
   private reloadForCity(lat: number, lng: number): void {
     this.cityLat = lat;
     this.cityLng = lng;
-    this.roads = [];
-    this.particles = [];
     this.loadingPhase = 'idle';
-    if (this.points) {
-      this.points.removeAll();
+    this.lastProbeRefreshAt = Date.now();
+    this.clearRenderedData();
+
+    if (!this.enabled) return;
+    if (this.activeSource === 'osm') {
+      void this.loadRoadsSequentially();
+      return;
     }
-    if (this.enabled) {
-      this.loadRoadsSequentially();
-    }
+    void this.loadProviderOverlay(lat, lng);
   }
 
-  // ── Camera tracking ──
+  private clearRenderedData(): void {
+    this.roads = [];
+    this.particles = [];
+    this.renderedCount = 0;
+    if (this.points) this.points.removeAll();
+    if (this.lines) this.lines.removeAll();
+  }
 
   private startListening(): void {
     if (!this.viewer || this.cameraChangeRemover) return;
@@ -132,72 +197,151 @@ export default class TrafficLayer implements DataLayer {
     if (!this.viewer || !this.enabled) return;
 
     const altMeters = this.viewer.camera.positionCartographic.height;
-
-    // Hide traffic when too high
     if (altMeters > MAX_ALT_KM * 1000) {
       if (this.points) this.points.show = false;
+      if (this.lines) this.lines.show = false;
       return;
     }
 
     if (this.points) this.points.show = true;
+    if (this.lines) this.lines.show = true;
 
-    // Get camera center on globe
-    const center = new Cesium.Cartesian2(
-      this.viewer.canvas.clientWidth / 2,
-      this.viewer.canvas.clientHeight / 2,
-    );
-    const cartesian = this.viewer.scene.pickPosition(center);
-    if (!cartesian) return;
+    const center = getViewerCenterLatLng(this.viewer);
+    if (!center) return;
 
-    const carto = Cesium.Cartographic.fromCartesian(cartesian);
-    const lat = Cesium.Math.toDegrees(carto.latitude);
-    const lng = Cesium.Math.toDegrees(carto.longitude);
+    const dist = Math.abs(center.lat - this.cityLat) + Math.abs(center.lng - this.cityLng);
+    if (dist < MIN_MOVE_DEG && (this.loadingPhase !== 'idle' || this.lastProbeRefreshAt > 0)) return;
 
-    // Only reload if camera moved significantly from last load point
-    const dist = Math.abs(lat - this.cityLat) + Math.abs(lng - this.cityLng);
-    if (dist < MIN_MOVE_DEG && this.loadingPhase !== 'idle') return;
-
-    console.log(`%c[TRAFFIC] Camera at ${lat.toFixed(3)}, ${lng.toFixed(3)} — loading roads`, 'color: #00ffaa;');
-    this.reloadForCity(lat, lng);
+    console.log(`[TRAFFIC] Camera at ${center.lat.toFixed(3)}, ${center.lng.toFixed(3)} using ${this.activeSource}`);
+    this.reloadForCity(center.lat, center.lng);
   }
 
-  // ── Sequential Loading (Critical Performance Rule) ──
-
-  private async loadRoadsSequentially(): Promise<void> {
-    if (this.loadingPhase !== 'idle') return;
-
-    console.log('[TRAFFIC] Loading primary roads...');
+  private async loadProviderOverlay(lat: number, lng: number): Promise<void> {
+    if (!this.points || !this.lines) return;
     this.loadingPhase = 'primary';
 
-    // Step 1: Load primary/arterial roads first
-    const primaryRoads = await this.fetchRoads(PRIMARY_ROAD_TYPES, 0.05);
-    if (!this.enabled) return;
-
-    this.roads.push(...primaryRoads);
-    this.spawnParticles(primaryRoads, MAX_PRIMARY_PARTICLES, 'primary');
-    console.log(`[TRAFFIC] Primary roads loaded: ${primaryRoads.length} segments, ${this.particles.length} particles`);
-
-    // Step 2: Wait a frame budget before loading secondary
-    await new Promise((r) => setTimeout(r, 2000));
-    if (!this.enabled) return;
-
-    console.log('[TRAFFIC] Loading secondary roads...');
-    this.loadingPhase = 'secondary';
-
-    const secondaryRoads = await this.fetchRoads(SECONDARY_ROAD_TYPES, 0.02);
-    if (!this.enabled) return;
-
-    this.roads.push(...secondaryRoads);
-    this.spawnParticles(secondaryRoads, MAX_SECONDARY_PARTICLES, 'secondary');
-    console.log(`[TRAFFIC] Secondary roads loaded: ${secondaryRoads.length} segments, ${this.particles.length} particles`);
+    if (this.activeSource === 'google-routes') {
+      await this.renderGoogleRoutes(lat, lng);
+    } else {
+      await this.renderTomTom(lat, lng);
+    }
 
     this.loadingPhase = 'done';
   }
 
-  private async fetchRoads(types: string[], bbox_pad: number): Promise<RoadSegment[]> {
-    const bbox = `${this.cityLat - bbox_pad * 5},${this.cityLng - bbox_pad * 5},${this.cityLat + bbox_pad * 5},${this.cityLng + bbox_pad * 5}`;
-    const highways = types.map((t) => `["highway"="${t}"]`).join('');
+  private async renderGoogleRoutes(lat: number, lng: number): Promise<void> {
+    if (!this.points || !this.lines) return;
 
+    const probes = buildGoogleDestinations(lat, lng);
+    const results = await Promise.all(probes.map(async (probe) => {
+      const route = await getTrafficConditions(lat, lng, probe.lat, probe.lng);
+      return route ? { ...probe, route } : null;
+    }));
+
+    this.points.removeAll();
+    this.lines.removeAll();
+
+    const origin = Cesium.Cartesian3.fromDegrees(lng, lat, 12);
+    let count = 0;
+
+    for (const result of results) {
+      if (!result) continue;
+      const color = trafficLevelToColor(result.route.trafficLevel);
+
+      this.lines.add({
+        positions: [origin, Cesium.Cartesian3.fromDegrees(result.lng, result.lat, 12)],
+        width: 2.2,
+        material: Cesium.Material.fromType('Color', { color: color.withAlpha(0.45) }),
+      });
+
+      this.points.add({
+        position: Cesium.Cartesian3.fromDegrees(result.lng, result.lat, 12),
+        pixelSize: 6,
+        color,
+        outlineColor: Cesium.Color.BLACK.withAlpha(0.45),
+        outlineWidth: 1,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+
+      count++;
+    }
+
+    this.renderedCount = count;
+    console.log(`[TRAFFIC] Google Routes probes: ${count}`);
+  }
+
+  private async renderTomTom(lat: number, lng: number): Promise<void> {
+    if (!this.viewer || !this.points || !this.lines) return;
+
+    const bounds = getViewBounds(this.viewer);
+    const radiusKm = bounds ? Math.max(4, Math.min(18, getViewRadiusKm(bounds))) : 8;
+
+    const response = await fetch(
+      `${LOCAL_API_BASE}/traffic/tomtom?lat=${lat}&lng=${lng}&radiusKm=${radiusKm}&samples=9`,
+    );
+    if (!response.ok) {
+      console.warn(`[TRAFFIC] TomTom fetch failed: ${response.status}`);
+      this.renderedCount = 0;
+      return;
+    }
+
+    const data = await response.json() as { segments?: TomTomSegment[] };
+    const segments = data.segments ?? [];
+    this.points.removeAll();
+    this.lines.removeAll();
+
+    for (const segment of segments) {
+      const positions = (segment.coordinates.length >= 2 ? segment.coordinates : [{ lat, lng }, { lat: segment.lat, lng: segment.lng }])
+        .map((point) => Cesium.Cartesian3.fromDegrees(point.lng, point.lat, 10));
+
+      this.lines.add({
+        positions,
+        width: segment.roadClosure ? 4 : 2.5,
+        material: Cesium.Material.fromType('Color', { color: tomTomSegmentColor(segment).withAlpha(0.58) }),
+      });
+
+      this.points.add({
+        position: Cesium.Cartesian3.fromDegrees(segment.lng, segment.lat, 10),
+        pixelSize: segment.roadClosure ? 7 : 5,
+        color: tomTomSegmentColor(segment),
+        outlineColor: Cesium.Color.BLACK.withAlpha(0.4),
+        outlineWidth: 1,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+    }
+
+    this.renderedCount = segments.length;
+    console.log(`[TRAFFIC] TomTom segments: ${segments.length}`);
+  }
+
+  private async loadRoadsSequentially(): Promise<void> {
+    if (this.loadingPhase !== 'idle' || this.activeSource !== 'osm') return;
+    console.log('[TRAFFIC] Loading OSM primary roads...');
+    this.loadingPhase = 'primary';
+
+    const primaryRoads = await this.fetchRoads(PRIMARY_ROAD_TYPES, 0.05);
+    if (!this.enabled || this.activeSource !== 'osm') return;
+
+    this.roads.push(...primaryRoads);
+    this.spawnParticles(primaryRoads, MAX_PRIMARY_PARTICLES, 'primary');
+
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (!this.enabled || this.activeSource !== 'osm') return;
+
+    console.log('[TRAFFIC] Loading OSM secondary roads...');
+    this.loadingPhase = 'secondary';
+
+    const secondaryRoads = await this.fetchRoads(SECONDARY_ROAD_TYPES, 0.02);
+    if (!this.enabled || this.activeSource !== 'osm') return;
+
+    this.roads.push(...secondaryRoads);
+    this.spawnParticles(secondaryRoads, MAX_SECONDARY_PARTICLES, 'secondary');
+    this.loadingPhase = 'done';
+  }
+
+  private async fetchRoads(types: string[], bboxPad: number): Promise<RoadSegment[]> {
+    const bbox = `${this.cityLat - bboxPad * 5},${this.cityLng - bboxPad * 5},${this.cityLat + bboxPad * 5},${this.cityLng + bboxPad * 5}`;
+    const highways = types.map((type) => `["highway"="${type}"]`).join('');
     const query = `[out:json][timeout:15];(way${highways}(${bbox}););out geom;`;
 
     try {
@@ -212,27 +356,32 @@ export default class TrafficLayer implements DataLayer {
         return [];
       }
 
-      const data = await response.json();
-      const segments: RoadSegment[] = [];
+      const data = await response.json() as {
+        elements?: Array<{
+          type: string;
+          tags?: { highway?: string };
+          geometry?: Array<{ lon: number; lat: number }>;
+        }>;
+      };
 
-      for (const el of data.elements) {
-        if (el.type === 'way' && el.geometry && el.geometry.length >= 2) {
-          const isPrimary = PRIMARY_ROAD_TYPES.includes(el.tags?.highway || '');
-          segments.push({
-            coords: el.geometry.map((g: any) => [g.lon, g.lat] as [number, number]),
-            type: isPrimary ? 'primary' : 'secondary',
-          });
-        }
+      const segments: RoadSegment[] = [];
+      for (const element of data.elements ?? []) {
+        if (element.type !== 'way' || !element.geometry || element.geometry.length < 2) continue;
+        const isPrimary = PRIMARY_ROAD_TYPES.includes(element.tags?.highway || '');
+        segments.push({
+          coords: element.geometry.map((point) => [point.lon, point.lat] as [number, number]),
+          type: isPrimary ? 'primary' : 'secondary',
+        });
       }
 
       return segments;
     } catch (err) {
-      console.warn('[TRAFFIC] Failed to fetch roads:', err);
+      console.warn('[TRAFFIC] Failed to fetch OSM roads:', err);
       return [];
     }
   }
 
-  private spawnParticles(roads: RoadSegment[], maxCount: number, type: string): void {
+  private spawnParticles(roads: RoadSegment[], maxCount: number, type: 'primary' | 'secondary'): void {
     if (!this.points) return;
 
     const color = type === 'primary' ? PARTICLE_COLOR_PRIMARY : PARTICLE_COLOR_SECONDARY;
@@ -241,27 +390,22 @@ export default class TrafficLayer implements DataLayer {
 
     for (const road of roads) {
       if (spawned >= maxCount) break;
-
-      // Spawn 1-3 particles per road segment based on length
-      const numParticles = Math.min(
-        Math.ceil(road.coords.length / 3),
-        Math.floor(maxCount / roads.length) + 1
-      );
+      const numParticles = Math.min(Math.ceil(road.coords.length / 3), Math.floor(maxCount / roads.length) + 1);
 
       for (let i = 0; i < numParticles && spawned < maxCount; i++) {
         const progress = Math.random();
-        const segIdx = this.roads.indexOf(road);
+        const segmentIndex = this.roads.indexOf(road);
+        const position = this.interpolatePosition(road.coords, progress);
 
-        const pos = this.interpolatePosition(road.coords, progress);
-        const point = this.points.add({
-          position: Cesium.Cartesian3.fromDegrees(pos[0], pos[1], 5),
+        this.points.add({
+          position: Cesium.Cartesian3.fromDegrees(position[0], position[1], 5),
           pixelSize,
           color,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         });
 
         this.particles.push({
-          segmentIndex: segIdx >= 0 ? segIdx : this.roads.length - roads.length + roads.indexOf(road),
+          segmentIndex: segmentIndex >= 0 ? segmentIndex : this.roads.length - roads.length + roads.indexOf(road),
           progress,
           speed: 0.0005 + Math.random() * 0.001,
           pointIndex: this.points.length - 1,
@@ -275,41 +419,33 @@ export default class TrafficLayer implements DataLayer {
   private interpolatePosition(coords: [number, number][], t: number): [number, number] {
     const totalSegments = coords.length - 1;
     const segFloat = t * totalSegments;
-    const seg = Math.min(Math.floor(segFloat), totalSegments - 1);
-    const frac = segFloat - seg;
-
-    const a = coords[seg];
-    const b = coords[Math.min(seg + 1, coords.length - 1)];
-
+    const segment = Math.min(Math.floor(segFloat), totalSegments - 1);
+    const frac = segFloat - segment;
+    const a = coords[segment];
+    const b = coords[Math.min(segment + 1, coords.length - 1)];
     return [
       a[0] + (b[0] - a[0]) * frac,
       a[1] + (b[1] - a[1]) * frac,
     ];
   }
 
-  // ── Animation Loop ──
-
   private startAnimation(): void {
-    if (this.animFrameId !== null) return;
+    if (this.animFrameId !== null || this.activeSource !== 'osm') return;
 
     const animate = () => {
-      if (!this.enabled || !this.points) return;
+      if (!this.enabled || !this.points || this.activeSource !== 'osm') return;
 
       for (const particle of this.particles) {
         particle.progress += particle.speed;
-
-        // Loop back to start when reaching end
-        if (particle.progress >= 1) {
-          particle.progress = 0;
-        }
+        if (particle.progress >= 1) particle.progress = 0;
 
         const road = this.roads[particle.segmentIndex];
         if (!road) continue;
 
-        const pos = this.interpolatePosition(road.coords, particle.progress);
+        const position = this.interpolatePosition(road.coords, particle.progress);
         const point = this.points.get(particle.pointIndex);
         if (point) {
-          point.position = Cesium.Cartesian3.fromDegrees(pos[0], pos[1], 5);
+          point.position = Cesium.Cartesian3.fromDegrees(position[0], position[1], 5);
         }
       }
 
@@ -325,4 +461,40 @@ export default class TrafficLayer implements DataLayer {
       this.animFrameId = null;
     }
   }
+}
+
+function buildGoogleDestinations(centerLat: number, centerLng: number): Array<{ lat: number; lng: number }> {
+  const offsets: Array<[number, number]> = [
+    [2.6, 0],
+    [1.8, 1.8],
+    [0, 2.6],
+    [-1.8, 1.8],
+    [-2.6, 0],
+    [-1.8, -1.8],
+    [0, -2.6],
+    [1.8, -1.8],
+  ];
+
+  return offsets.map(([northKm, eastKm]) => ({
+    lat: centerLat + northKm / 111,
+    lng: centerLng + eastKm / (111 * Math.max(0.2, Math.cos((centerLat * Math.PI) / 180))),
+  }));
+}
+
+function trafficLevelToColor(level: 'free' | 'moderate' | 'heavy' | 'severe'): Cesium.Color {
+  if (level === 'moderate') return Cesium.Color.fromCssColorString('#ffd166');
+  if (level === 'heavy') return Cesium.Color.fromCssColorString('#ff8c42');
+  if (level === 'severe') return Cesium.Color.fromCssColorString('#ff0044');
+  return Cesium.Color.fromCssColorString('#00ffaa');
+}
+
+function tomTomSegmentColor(segment: TomTomSegment): Cesium.Color {
+  if (segment.roadClosure) return Cesium.Color.fromCssColorString('#ff0044');
+  if (segment.freeFlowSpeed <= 0) return Cesium.Color.fromCssColorString('#00ffaa');
+
+  const ratio = segment.currentSpeed / segment.freeFlowSpeed;
+  if (ratio >= 0.85) return Cesium.Color.fromCssColorString('#00ffaa');
+  if (ratio >= 0.6) return Cesium.Color.fromCssColorString('#ffd166');
+  if (ratio >= 0.35) return Cesium.Color.fromCssColorString('#ff8c42');
+  return Cesium.Color.fromCssColorString('#ff0044');
 }

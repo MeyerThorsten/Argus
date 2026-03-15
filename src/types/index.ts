@@ -98,4 +98,10 @@ export interface DataLayer {
   renderHistorical?(data: unknown[]): void;
   /** Resume live rendering after historical playback */
   resumeLive?(): void;
+  /** Return supported source ids for layers with provider switching */
+  getAvailableSources?(): string[];
+  /** Return the currently active source id */
+  getActiveSource?(): string;
+  /** Switch the live provider for the layer */
+  setActiveSource?(sourceId: string): Promise<void> | void;
 }

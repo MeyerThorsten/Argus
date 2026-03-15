@@ -3,7 +3,7 @@
 // Data is captured and stored by the server (server/index.ts) independently
 // of the browser — no IndexedDB needed.
 
-const API_BASE = 'http://localhost:3001/api';
+import { LOCAL_API_BASE as API_BASE } from '../config/api';
 
 export type HistoricalStore = 'satellites' | 'aircraft' | 'military';
 
