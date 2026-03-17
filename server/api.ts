@@ -15,10 +15,12 @@ import {
 } from './db.js';
 import { getAisShips, getAisStatus } from './ais.js';
 import {
+  fetchTomTomRasterTile,
   fetch511NyCameras,
   fetchAircraftFeed,
   fetchMilitaryFeed,
   fetchTomTomTraffic,
+  fetchTomTomTrafficIncidents,
   getProviderErrorMessage,
   getProviderErrorStatus,
   parseBoundingBox,
@@ -111,6 +113,59 @@ export function createAPI(port: number = 3001): express.Express {
         count: segments.length,
         segments,
       });
+    } catch (error) {
+      res.status(getProviderErrorStatus(error)).json({ error: getProviderErrorMessage(error) });
+    }
+  });
+
+  app.get('/api/traffic/incidents', async (req, res) => {
+    try {
+      const bbox = parseBoundingBox(String(req.query.bbox || ''));
+      const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || '120'), 10) || 120, 1), 500);
+      const incidents = await fetchTomTomTrafficIncidents(bbox, limit);
+      res.json({
+        source: 'tomtom-incidents',
+        count: incidents.length,
+        incidents,
+      });
+    } catch (error) {
+      res.status(getProviderErrorStatus(error)).json({ error: getProviderErrorMessage(error) });
+    }
+  });
+
+  app.get('/api/traffic/flow-tile/:z/:x/:y.png', async (req, res) => {
+    try {
+      const z = Number.parseInt(String(req.params.z), 10);
+      const x = Number.parseInt(String(req.params.x), 10);
+      const y = Number.parseInt(String(req.params.y), 10);
+      if (!Number.isInteger(z) || !Number.isInteger(x) || !Number.isInteger(y)) {
+        res.status(400).json({ error: 'z, x, and y must be integers' });
+        return;
+      }
+
+      const tile = await fetchTomTomRasterTile('flow', z, x, y);
+      res.setHeader('Content-Type', tile.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.send(Buffer.from(tile.data));
+    } catch (error) {
+      res.status(getProviderErrorStatus(error)).json({ error: getProviderErrorMessage(error) });
+    }
+  });
+
+  app.get('/api/traffic/incidents-tile/:z/:x/:y.png', async (req, res) => {
+    try {
+      const z = Number.parseInt(String(req.params.z), 10);
+      const x = Number.parseInt(String(req.params.x), 10);
+      const y = Number.parseInt(String(req.params.y), 10);
+      if (!Number.isInteger(z) || !Number.isInteger(x) || !Number.isInteger(y)) {
+        res.status(400).json({ error: 'z, x, and y must be integers' });
+        return;
+      }
+
+      const tile = await fetchTomTomRasterTile('incidents', z, x, y);
+      res.setHeader('Content-Type', tile.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.send(Buffer.from(tile.data));
     } catch (error) {
       res.status(getProviderErrorStatus(error)).json({ error: getProviderErrorMessage(error) });
     }
@@ -267,6 +322,9 @@ export function createAPI(port: number = 3001): express.Express {
     console.log(`  GET  /api/ais/status`);
     console.log(`  GET  /api/ais/ships?bbox=west,south,east,north&limit=`);
     console.log(`  GET  /api/traffic/tomtom?lat=&lng=&radiusKm=&samples=`);
+    console.log(`  GET  /api/traffic/incidents?bbox=west,south,east,north&limit=`);
+    console.log(`  GET  /api/traffic/flow-tile/:z/:x/:y.png`);
+    console.log(`  GET  /api/traffic/incidents-tile/:z/:x/:y.png`);
     console.log(`  GET  /api/cctv/511ny?bbox=west,south,east,north&limit=`);
     console.log(`  GET  /api/aircraft/live?source=adsbexchange|aviationedge&bbox=&limit=`);
     console.log(`  GET  /api/military/live?source=adsbexchange&bbox=&limit=`);

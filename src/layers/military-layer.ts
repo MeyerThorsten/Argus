@@ -17,6 +17,7 @@ import { showEntityInfo } from '../ui/entity-info-panel';
 import { LOCAL_API_BASE } from '../config/api';
 import { boundsToBbox, getViewBounds } from '../utils/view-bounds';
 import { persistLocalSnapshot } from '../utils/local-snapshots';
+import { getSnapshotAt } from '../utils/historical-db';
 
 const ADSB_LOL_MIL_URL = '/proxy/adsb-mil';
 const OPENSKY_API_URL = 'https://opensky-network.org/api/states/all';
@@ -666,7 +667,6 @@ export default class MilitaryLayer implements DataLayer {
 
   private async loadLatestSnapshot(): Promise<void> {
     try {
-      const { getSnapshotAt } = await import('../utils/historical-db');
       const snapshot = await getSnapshotAt('military', Date.now());
       if (!snapshot || !Array.isArray(snapshot.data) || snapshot.data.length === 0) return;
 

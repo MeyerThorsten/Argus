@@ -66,6 +66,27 @@ export interface TrafficFlowRecord {
   coordinates: Array<{ lat: number; lng: number }>;
 }
 
+export interface TrafficIncidentRecord {
+  id: string;
+  iconCategory: number;
+  magnitudeOfDelay: number;
+  description: string;
+  from: string;
+  to: string;
+  roadNumbers: string[];
+  length: number;
+  delay: number | null;
+  startTime?: string;
+  endTime?: string;
+  timeValidity?: string;
+  probabilityOfOccurrence?: string;
+  numberOfReports?: number | null;
+  lastReportTime?: string;
+  geometryType: 'Point' | 'LineString';
+  coordinates: Array<{ lat: number; lng: number }>;
+  isClosure: boolean;
+}
+
 class ProviderError extends Error {
   readonly status: number;
 
@@ -83,6 +104,10 @@ function getEnv(keys: string[], label: string): string {
     if (value) return value;
   }
   throw new ProviderError(503, `${label} credentials are not configured.`);
+}
+
+function getTomTomApiKey(): string {
+  return getEnv(['TOMTOM_API_KEY', 'VITE_TOMTOM_API_KEY'], 'TomTom');
 }
 
 function parseNumber(value: unknown): number | null {
@@ -264,7 +289,7 @@ export async function fetchTomTomTraffic(
   radiusKm: number,
   sampleCount: number,
 ): Promise<TrafficFlowRecord[]> {
-  const apiKey = getEnv(['TOMTOM_API_KEY', 'VITE_TOMTOM_API_KEY'], 'TomTom');
+  const apiKey = getTomTomApiKey();
   const cacheKey = buildCacheKey('traffic-tomtom', [
     lat.toFixed(3),
     lng.toFixed(3),
@@ -274,14 +299,24 @@ export async function fetchTomTomTraffic(
 
   return withCache(cacheKey, 60_000, async () => {
     const points = buildTrafficSamplePoints(lat, lng, radiusKm, sampleCount);
-    const segments = await Promise.all(points.map(async (point) => {
-      const url = new URL('https://api.tomtom.com/traffic/services/4/flowSegmentData/relative0/10/json');
-      url.searchParams.set('point', `${point.lat},${point.lng}`);
-      url.searchParams.set('unit', 'KMPH');
-      url.searchParams.set('key', apiKey);
-      const payload = await fetchJson(url.toString()) as { flowSegmentData?: Record<string, unknown> };
-      return normalizeTomTomSegment(point.lat, point.lng, payload.flowSegmentData ?? {});
-    }));
+
+    // Batch requests (5 at a time) to avoid TomTom rate limits
+    const BATCH_SIZE = 5;
+    const segments: (TrafficFlowRecord | null)[] = [];
+    for (let i = 0; i < points.length; i += BATCH_SIZE) {
+      const batch = points.slice(i, i + BATCH_SIZE);
+      const results = await Promise.allSettled(batch.map(async (point) => {
+        const url = new URL('https://api.tomtom.com/traffic/services/4/flowSegmentData/relative0/10/json');
+        url.searchParams.set('point', `${point.lat},${point.lng}`);
+        url.searchParams.set('unit', 'KMPH');
+        url.searchParams.set('key', apiKey);
+        const payload = await fetchJson(url.toString()) as { flowSegmentData?: Record<string, unknown> };
+        return normalizeTomTomSegment(point.lat, point.lng, payload.flowSegmentData ?? {});
+      }));
+      for (const result of results) {
+        segments.push(result.status === 'fulfilled' ? result.value : null);
+      }
+    }
 
     const deduped = new Map<string, TrafficFlowRecord>();
     for (const segment of segments) {
@@ -291,6 +326,75 @@ export async function fetchTomTomTraffic(
 
     return Array.from(deduped.values());
   });
+}
+
+export async function fetchTomTomTrafficIncidents(
+  bounds: BoundingBox | null,
+  limit: number,
+): Promise<TrafficIncidentRecord[]> {
+  const apiKey = getTomTomApiKey();
+  const bbox = clampIncidentBounds(bounds ?? { west: -0.15, south: 51.45, east: 0.15, north: 51.65 });
+  const cacheKey = buildCacheKey('traffic-incidents', [
+    bbox.west.toFixed(3),
+    bbox.south.toFixed(3),
+    bbox.east.toFixed(3),
+    bbox.north.toFixed(3),
+    limit,
+  ]);
+
+  return withCache(cacheKey, 60_000, async () => {
+    const url = new URL('https://api.tomtom.com/traffic/services/5/incidentDetails');
+    url.searchParams.set('key', apiKey);
+    url.searchParams.set('bbox', `${bbox.west},${bbox.south},${bbox.east},${bbox.north}`);
+    url.searchParams.set(
+      'fields',
+      '{incidents{type,geometry{type,coordinates},properties{id,iconCategory,magnitudeOfDelay,events{description,code,iconCategory},from,to,roadNumbers,length,delay,startTime,endTime,timeValidity,probabilityOfOccurrence,numberOfReports,lastReportTime}}}',
+    );
+    url.searchParams.set('language', 'en-US');
+    url.searchParams.set('timeValidityFilter', 'present');
+    url.searchParams.set('t', '-1');
+
+    const payload = await fetchJson(url.toString()) as { incidents?: unknown[] };
+    const incidents = Array.isArray(payload.incidents) ? payload.incidents : [];
+
+    return incidents
+      .map((incident) => normalizeTomTomIncident((incident ?? {}) as Record<string, unknown>))
+      .filter((incident): incident is TrafficIncidentRecord => incident !== null)
+      .sort((a, b) => {
+        if (a.isClosure !== b.isClosure) return a.isClosure ? -1 : 1;
+        if (a.magnitudeOfDelay !== b.magnitudeOfDelay) return b.magnitudeOfDelay - a.magnitudeOfDelay;
+        return (b.delay ?? 0) - (a.delay ?? 0);
+      })
+      .slice(0, limit);
+  });
+}
+
+export async function fetchTomTomRasterTile(
+  kind: 'flow' | 'incidents',
+  zoom: number,
+  x: number,
+  y: number,
+): Promise<{ contentType: string; data: ArrayBuffer }> {
+  const apiKey = getTomTomApiKey();
+  const url = kind === 'flow'
+    ? `https://api.tomtom.com/traffic/map/4/tile/flow/relative0-dark/${zoom}/${x}/${y}.png?key=${encodeURIComponent(apiKey)}&thickness=2&tileSize=512`
+    : `https://api.tomtom.com/traffic/map/4/tile/incidents/s0-dark/${zoom}/${x}/${y}.png?key=${encodeURIComponent(apiKey)}&tileSize=512&t=-1`;
+
+  const response = await fetch(url, {
+    headers: { Accept: 'image/png' },
+  });
+
+  if (!response.ok) {
+    const message = response.status === 429
+      ? `Provider rate-limited the request (${response.status}).`
+      : `Provider request failed (${response.status}).`;
+    throw new ProviderError(response.status, message);
+  }
+
+  return {
+    contentType: response.headers.get('content-type') || 'image/png',
+    data: await response.arrayBuffer(),
+  };
 }
 
 export async function fetch511NyCameras(bounds: BoundingBox | null, limit: number): Promise<CameraFeedRecord[]> {
@@ -487,6 +591,52 @@ function normalizeTomTomSegment(
   };
 }
 
+function normalizeTomTomIncident(raw: Record<string, unknown>): TrafficIncidentRecord | null {
+  const geometry = (raw.geometry ?? {}) as Record<string, unknown>;
+  const properties = (raw.properties ?? {}) as Record<string, unknown>;
+  const geometryType = String(geometry.type ?? '') as TrafficIncidentRecord['geometryType'];
+  const coordinatesRoot = geometry.coordinates;
+
+  const coordinates = normalizeIncidentCoordinates(geometryType, coordinatesRoot);
+  if (coordinates.length === 0) return null;
+
+  const events = Array.isArray(properties.events)
+    ? properties.events.map((event) => (event ?? {}) as Record<string, unknown>)
+    : [];
+  const firstEvent = events[0] ?? {};
+  const description = String(firstEvent.description ?? '').trim() || incidentCategoryLabel(parseNumber(properties.iconCategory) ?? 0);
+  const magnitudeOfDelay = parseNumber(properties.magnitudeOfDelay) ?? 0;
+  const iconCategory = parseNumber(properties.iconCategory) ?? 0;
+  const isClosure = events.some((event) => {
+    const code = parseNumber(event.code);
+    const eventDescription = String(event.description ?? '').toLowerCase();
+    return code === 401 || eventDescription.includes('closed') || eventDescription.includes('closure');
+  }) || (iconCategory === 8 && magnitudeOfDelay >= 3);
+
+  return {
+    id: String(properties.id ?? `${coordinates[0].lng.toFixed(5)}:${coordinates[0].lat.toFixed(5)}:${description}`),
+    iconCategory,
+    magnitudeOfDelay,
+    description,
+    from: String(properties.from ?? '').trim(),
+    to: String(properties.to ?? '').trim(),
+    roadNumbers: Array.isArray(properties.roadNumbers)
+      ? properties.roadNumbers.map((road) => String(road)).filter(Boolean)
+      : [],
+    length: parseNumber(properties.length) ?? 0,
+    delay: parseNumber(properties.delay),
+    startTime: String(properties.startTime ?? '').trim() || undefined,
+    endTime: String(properties.endTime ?? '').trim() || undefined,
+    timeValidity: String(properties.timeValidity ?? '').trim() || undefined,
+    probabilityOfOccurrence: String(properties.probabilityOfOccurrence ?? '').trim() || undefined,
+    numberOfReports: parseNumber(properties.numberOfReports),
+    lastReportTime: String(properties.lastReportTime ?? '').trim() || undefined,
+    geometryType,
+    coordinates,
+    isClosure,
+  };
+}
+
 function buildTrafficSamplePoints(
   centerLat: number,
   centerLng: number,
@@ -494,18 +644,69 @@ function buildTrafficSamplePoints(
   sampleCount: number,
 ): Array<{ lat: number; lng: number }> {
   const points: Array<{ lat: number; lng: number }> = [{ lat: centerLat, lng: centerLng }];
-  const halfStep = Math.max(2, radiusKm / 2.2);
-  const offsets = [-halfStep, 0, halfStep];
+  const ringSize = Math.max(1, Math.ceil((Math.sqrt(sampleCount) - 1) / 2));
+  const stepKm = Math.max(1.25, radiusKm / Math.max(1, ringSize + 0.6));
 
-  for (const northKm of offsets) {
-    for (const eastKm of offsets) {
-      if (northKm === 0 && eastKm === 0) continue;
-      points.push(offsetLatLng(centerLat, centerLng, northKm, eastKm));
-      if (points.length >= sampleCount) return points;
+  for (let ring = 1; ring <= ringSize; ring++) {
+    const offsets: number[] = [];
+    for (let offset = -ring; offset <= ring; offset++) {
+      offsets.push(offset * stepKm);
+    }
+
+    for (const northKm of offsets) {
+      for (const eastKm of offsets) {
+        if (Math.max(Math.abs(northKm), Math.abs(eastKm)) !== ring * stepKm) continue;
+        points.push(offsetLatLng(centerLat, centerLng, northKm, eastKm));
+        if (points.length >= sampleCount) return points;
+      }
     }
   }
 
   return points;
+}
+
+function normalizeIncidentCoordinates(
+  geometryType: string,
+  rawCoordinates: unknown,
+): Array<{ lat: number; lng: number }> {
+  if (geometryType === 'Point' && Array.isArray(rawCoordinates) && rawCoordinates.length >= 2) {
+    const lng = parseNumber(rawCoordinates[0]);
+    const lat = parseNumber(rawCoordinates[1]);
+    return lat == null || lng == null ? [] : [{ lat, lng }];
+  }
+
+  if (geometryType === 'LineString' && Array.isArray(rawCoordinates)) {
+    return rawCoordinates
+      .map((coordinate) => {
+        if (!Array.isArray(coordinate) || coordinate.length < 2) return null;
+        const lng = parseNumber(coordinate[0]);
+        const lat = parseNumber(coordinate[1]);
+        return lat == null || lng == null ? null : { lat, lng };
+      })
+      .filter((coordinate): coordinate is { lat: number; lng: number } => coordinate !== null);
+  }
+
+  return [];
+}
+
+function clampIncidentBounds(bounds: BoundingBox): BoundingBox {
+  const center = getBboxCenter(bounds);
+  const maxRadiusKm = 45;
+  const radiusKm = Math.min(maxRadiusKm, getBboxRadiusKm(bounds));
+  const north = offsetLatLng(center.lat, center.lng, radiusKm, 0).lat;
+  const south = offsetLatLng(center.lat, center.lng, -radiusKm, 0).lat;
+  const east = offsetLatLng(center.lat, center.lng, 0, radiusKm).lng;
+  const west = offsetLatLng(center.lat, center.lng, 0, -radiusKm).lng;
+
+  return { west, south, east, north };
+}
+
+function incidentCategoryLabel(iconCategory: number): string {
+  if (iconCategory === 1) return 'Accident';
+  if (iconCategory === 8) return 'Closed';
+  if (iconCategory === 9) return 'Road works';
+  if (iconCategory === 11) return 'Congestion';
+  return 'Traffic incident';
 }
 
 function offsetLatLng(

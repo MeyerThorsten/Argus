@@ -14,6 +14,8 @@ const INTERVALS: Record<StoreName, number> = {
   satellites: 5 * 60 * 1000,    // 5 min (TLEs change slowly)
   aircraft: 30 * 1000,          // 30s (OpenSky rate limit friendly)
   military: 30 * 1000,          // 30s
+  traffic: 60 * 1000,           // 60s (browser-driven local snapshots)
+  cctv: 5 * 60 * 1000,          // 5 min (browser-driven local snapshots)
 };
 
 // ── Backoff tracking ──
@@ -21,6 +23,8 @@ const backoff: Record<StoreName, { until: number; failures: number }> = {
   satellites: { until: 0, failures: 0 },
   aircraft: { until: 0, failures: 0 },
   military: { until: 0, failures: 0 },
+  traffic: { until: 0, failures: 0 },
+  cctv: { until: 0, failures: 0 },
 };
 
 function applyBackoff(store: StoreName): void {
