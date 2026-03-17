@@ -104,11 +104,7 @@ async function boot(): Promise<void> {
   await initHistoricalDB();
   initTimelinePanel(overlay, {
     onTimeChange: (store: HistoricalStore, snapshot: HistoricalSnapshot) => {
-      console.log(
-        `%c[TIMELINE] Viewing ${store} at ${new Date(snapshot.timestamp).toLocaleString()} (${(snapshot.data as unknown[]).length} entities)`,
-        'color: #c8aa64;',
-      );
-      const layer = getLayer(store === 'satellites' ? 'satellites' : store);
+      const layer = getLayer(store);
       if (layer?.renderHistorical) {
         layer.renderHistorical(snapshot.data);
       }

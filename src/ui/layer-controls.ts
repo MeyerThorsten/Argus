@@ -29,6 +29,7 @@ let updateIntervalId: ReturnType<typeof setInterval> | null = null;
 let collapsed = false;
 
 type SourceSelectableLayer = DataLayer & Required<Pick<DataLayer, 'getActiveSource' | 'setActiveSource'>>;
+type MergedSourceLayer = DataLayer & Required<Pick<DataLayer, 'getActiveSources'>>;
 
 export function initLayerControls(overlay: HTMLElement): void {
   panelEl = document.createElement('div');
@@ -152,7 +153,7 @@ function renderLayers(): void {
     });
     row.appendChild(pill);
 
-    row.setAttribute('data-active-source', getCurrentSourceId(layer));
+    row.setAttribute('data-source-state', getCurrentSourceState(layer));
     listEl.appendChild(row);
   }
 }
@@ -161,12 +162,14 @@ function renderSourceOptions(layer: DataLayer, options: LayerSourceOption[]): HT
   const wrap = document.createElement('div');
   wrap.style.cssText = 'display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;';
   const selectable = supportsSourceSelection(layer);
+  const mergedSources = supportsMergedSources(layer) ? layer.getActiveSources() : [];
   const activeSource = selectable ? layer.getActiveSource() : null;
 
   for (const option of options) {
     const chip = document.createElement('button');
     chip.type = 'button';
-    chip.className = `source-chip source-${option.status}${selectable ? ' selectable' : ''}${option.id === activeSource ? ' active' : ''}`;
+    const isActive = option.id === activeSource || mergedSources.includes(option.id);
+    chip.className = `source-chip source-${option.status}${selectable ? ' selectable' : ''}${isActive ? ' active' : ''}`;
     chip.textContent = option.name;
     chip.title = option.note ? `${option.name}: ${option.note}` : option.name;
     chip.disabled = selectable && option.id === activeSource;
@@ -219,8 +222,8 @@ function updateLayers(): void {
       pill.textContent = layer.isEnabled() ? 'ON' : 'OFF';
     }
 
-    const activeSource = getCurrentSourceId(layer);
-    if (row.getAttribute('data-active-source') !== activeSource) {
+    const currentSourceState = getCurrentSourceState(layer);
+    if (row.getAttribute('data-source-state') !== currentSourceState) {
       renderLayers();
       return;
     }
@@ -249,7 +252,13 @@ export function destroyLayerControls(): void {
 }
 
 function supportsSourceSelection(layer: DataLayer): layer is SourceSelectableLayer {
-  return typeof layer.getActiveSource === 'function' && typeof layer.setActiveSource === 'function';
+  return typeof layer.getActiveSources !== 'function'
+    && typeof layer.getActiveSource === 'function'
+    && typeof layer.setActiveSource === 'function';
+}
+
+function supportsMergedSources(layer: DataLayer): layer is MergedSourceLayer {
+  return typeof layer.getActiveSources === 'function';
 }
 
 function getCurrentSourceId(layer: DataLayer): string {
@@ -259,7 +268,22 @@ function getCurrentSourceId(layer: DataLayer): string {
   return '';
 }
 
+function getCurrentSourceState(layer: DataLayer): string {
+  if (supportsMergedSources(layer)) {
+    return layer.getActiveSources().join(',');
+  }
+  return getCurrentSourceId(layer);
+}
+
 function getCurrentSourceLabel(layer: DataLayer): string {
+  if (supportsMergedSources(layer)) {
+    const activeSources = layer.getActiveSources();
+    if (activeSources.length > 1) return 'MERGED';
+    const singleSource = activeSources[0];
+    const activeOption = getLayerSourceOption(layer.id, singleSource);
+    return activeOption?.name ?? getPrimarySourceLabel(layer.id);
+  }
+
   const activeOption = getLayerSourceOption(layer.id, getCurrentSourceId(layer));
   return activeOption?.name ?? getPrimarySourceLabel(layer.id);
 }

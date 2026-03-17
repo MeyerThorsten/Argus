@@ -33,6 +33,14 @@ export const LANDMARKS: Landmark[] = [
     height: 1000,
     osmQuery: '[out:json];way["name"="GCHQ"](51.89,-2.13,51.91,-2.11);out body;',
   },
+  {
+    id: 'taj-mahal',
+    name: 'TAJ MAHAL',
+    lat: 27.1751,
+    lng: 78.0421,
+    height: 800,
+    osmQuery: '[out:json];way["name:en"="Taj Mahal"](27.17,78.04,27.18,78.05);out body;',
+  },
 ];
 
 export const HOTKEY_MAP: Record<string, string> = {

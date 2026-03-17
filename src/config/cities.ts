@@ -15,4 +15,5 @@ export const CITIES: City[] = [
   { id: 'paris', name: 'Paris', lat: 48.8566, lng: 2.3522, height: 4000 },
   { id: 'dubai', name: 'Dubai', lat: 25.2048, lng: 55.2708, height: 4000 },
   { id: 'dc', name: 'Washington DC', lat: 38.9072, lng: -77.0369, height: 3000 },
+  { id: 'munich', name: 'Munich', lat: 48.1351, lng: 11.5820, height: 4000 },
 ];

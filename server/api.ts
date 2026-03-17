@@ -7,8 +7,10 @@ import {
   getSnapshots,
   getSnapshotAt,
   getStorageStats,
+  getCoverage,
   getDatabaseSize,
   compact,
+  storeSnapshot,
   type StoreName,
 } from './db.js';
 import { getAisShips, getAisStatus } from './ais.js';
@@ -22,7 +24,7 @@ import {
   parseBoundingBox,
 } from './providers.js';
 
-const VALID_STORES: StoreName[] = ['satellites', 'aircraft', 'military'];
+const VALID_STORES: StoreName[] = ['satellites', 'aircraft', 'military', 'traffic', 'cctv'];
 
 function isValidStore(s: string): s is StoreName {
   return VALID_STORES.includes(s as StoreName);
@@ -31,7 +33,7 @@ function isValidStore(s: string): s is StoreName {
 export function createAPI(port: number = 3001): express.Express {
   const app = express();
   app.use(cors());
-  app.use(express.json());
+  app.use(express.json({ limit: '10mb' }));
 
   // ── Health ──
   app.get('/api/health', (_req, res) => {
@@ -42,6 +44,25 @@ export function createAPI(port: number = 3001): express.Express {
   app.get('/api/stats', (_req, res) => {
     const stats = getStorageStats();
     res.json({ ...stats, dbSize: getDatabaseSize() });
+  });
+
+  // ── Coverage heatmap for timeline ──
+  // GET /api/coverage/:store?from=&to=&buckets=100
+  app.get('/api/coverage/:store', (req, res) => {
+    const store = req.params.store;
+    if (!isValidStore(store)) {
+      res.status(400).json({ error: `Invalid store. Use: ${VALID_STORES.join(', ')}` });
+      return;
+    }
+
+    const now = Date.now();
+    const from = parseInt(req.query.from as string, 10) || (now - 7 * 24 * 60 * 60 * 1000);
+    const to = parseInt(req.query.to as string, 10) || now;
+    const buckets = Math.min(Math.max(parseInt(req.query.buckets as string, 10) || 100, 10), 500);
+    const source = String(req.query.source || 'merged');
+
+    const coverage = getCoverage(store, from, to, buckets, source);
+    res.json({ store, source, from, to, buckets: coverage.length, coverage });
   });
 
   app.get('/api/ais/status', (_req, res) => {
@@ -164,15 +185,17 @@ export function createAPI(port: number = 3001): express.Express {
     const from = parseInt(req.query.from as string, 10) || 0;
     const to = parseInt(req.query.to as string, 10) || Date.now();
     const limit = Math.min(parseInt(req.query.limit as string, 10) || 500, 5000);
+    const source = String(req.query.source || 'merged');
 
-    const rows = getSnapshots(store, from, to, limit);
+    const rows = getSnapshots(store, from, to, limit, source);
     const snapshots = rows.map((r) => ({
+      source: r.source,
       timestamp: r.timestamp,
       entityCount: r.entity_count,
       data: JSON.parse(r.data),
     }));
 
-    res.json({ store, from, to, count: snapshots.length, snapshots });
+    res.json({ store, source, from, to, count: snapshots.length, snapshots });
   });
 
   // ── Get nearest snapshot at a specific time ──
@@ -185,21 +208,48 @@ export function createAPI(port: number = 3001): express.Express {
     }
 
     const at = parseInt(req.query.at as string, 10) || Date.now();
-    const row = getSnapshotAt(store, at);
+    const source = String(req.query.source || 'merged');
+    const row = getSnapshotAt(store, at, source);
 
     if (!row) {
-      res.json({ store, snapshot: null });
+      res.json({ store, source, snapshot: null });
       return;
     }
 
     res.json({
       store,
+      source,
       snapshot: {
+        source: row.source,
         timestamp: row.timestamp,
         entityCount: row.entity_count,
         data: JSON.parse(row.data),
       },
     });
+  });
+
+  app.post('/api/snapshots/:store', (req, res) => {
+    const store = req.params.store;
+    if (!isValidStore(store)) {
+      res.status(400).json({ error: `Invalid store. Use: ${VALID_STORES.join(', ')}` });
+      return;
+    }
+
+    const source = typeof req.body?.source === 'string' && req.body.source.trim()
+      ? req.body.source.trim()
+      : 'merged';
+    const timestamp = typeof req.body?.timestamp === 'number' && Number.isFinite(req.body.timestamp)
+      ? req.body.timestamp
+      : Date.now();
+    const data = req.body?.data;
+
+    if (!Array.isArray(data)) {
+      res.status(400).json({ error: 'data must be an array' });
+      return;
+    }
+
+    storeSnapshot(store, data, source, timestamp);
+    res.status(202).json({ ok: true, store, source, count: data.length, timestamp });
   });
 
   // ── Manual compaction ──
@@ -213,6 +263,7 @@ export function createAPI(port: number = 3001): express.Express {
     console.log(`[API] Endpoints:`);
     console.log(`  GET  /api/health`);
     console.log(`  GET  /api/stats`);
+    console.log(`  GET  /api/coverage/:store?from=&to=&buckets=`);
     console.log(`  GET  /api/ais/status`);
     console.log(`  GET  /api/ais/ships?bbox=west,south,east,north&limit=`);
     console.log(`  GET  /api/traffic/tomtom?lat=&lng=&radiusKm=&samples=`);
@@ -221,6 +272,7 @@ export function createAPI(port: number = 3001): express.Express {
     console.log(`  GET  /api/military/live?source=adsbexchange&bbox=&limit=`);
     console.log(`  GET  /api/snapshots/:store?from=&to=&limit=`);
     console.log(`  GET  /api/snapshot/:store?at=`);
+    console.log(`  POST /api/snapshots/:store`);
     console.log(`  POST /api/compact`);
   });
 

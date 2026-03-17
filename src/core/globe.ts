@@ -47,20 +47,42 @@ export async function initGlobe(
   viewer.scene.moon = undefined as any;
 
   // Try Google Photorealistic 3D Tiles
-  try {
-    const tileset = await (Cesium as any).createGooglePhotorealistic3DTileset({
-      onlyUsingWithGoogleGeocoder: true,
-    });
-    viewer.scene.primitives.add(tileset);
-    console.log('[GLOBE] Google Photorealistic 3D Tiles loaded');
-  } catch (error) {
-    console.warn('[GLOBE] Failed to load Google 3D Tiles, falling back to default terrain:', error);
-    // Fallback: re-enable globe with basic imagery
+  let tilesLoaded = false;
+
+  // First try via Cesium Ion (not region-restricted)
+  if (config.cesiumToken) {
+    try {
+      const tileset = await Cesium.Cesium3DTileset.fromIonAssetId(2275207);
+      viewer.scene.primitives.add(tileset);
+      console.log('[GLOBE] Google Photorealistic 3D Tiles loaded (via Cesium Ion)');
+      tilesLoaded = true;
+    } catch {
+      console.warn('[GLOBE] Cesium Ion 3D tiles unavailable, trying direct Google API...');
+    }
+  }
+
+  // Fallback: try direct Google API
+  if (!tilesLoaded && config.googleApiKey) {
+    try {
+      const tileset = await (Cesium as any).createGooglePhotorealistic3DTileset({
+        onlyUsingWithGoogleGeocoder: true,
+      });
+      viewer.scene.primitives.add(tileset);
+      console.log('[GLOBE] Google Photorealistic 3D Tiles loaded (direct)');
+      tilesLoaded = true;
+    } catch (error) {
+      console.warn('[GLOBE] Direct Google 3D Tiles also failed:', error);
+    }
+  }
+
+  // Final fallback: globe with terrain
+  if (!tilesLoaded) {
     viewer.scene.globe = new Cesium.Globe(Cesium.Ellipsoid.WGS84);
     viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#0a0a0f');
     try {
       const terrain = await Cesium.CesiumTerrainProvider.fromIonAssetId(1);
       viewer.terrainProvider = terrain;
+      console.log('[GLOBE] Cesium World Terrain loaded as fallback');
     } catch {
       console.warn('[GLOBE] Terrain fallback also failed, using ellipsoid');
     }

@@ -95,6 +95,32 @@ export async function getStorageStats(): Promise<
   }
 }
 
+export interface CoverageBucket {
+  start: number;
+  end: number;
+  count: number;
+}
+
+export async function getCoverage(
+  store: HistoricalStore,
+  from: number,
+  to: number,
+  buckets: number = 100,
+): Promise<CoverageBucket[]> {
+  if (!(await checkServer())) return [];
+
+  try {
+    const resp = await fetch(
+      `${API_BASE}/coverage/${store}?from=${from}&to=${to}&buckets=${buckets}`,
+    );
+    if (!resp.ok) return [];
+    const data = await resp.json() as { coverage: CoverageBucket[] };
+    return data.coverage;
+  } catch {
+    return [];
+  }
+}
+
 // ── Init (lightweight — just check if server is running) ──
 
 export async function initHistoricalDB(): Promise<void> {

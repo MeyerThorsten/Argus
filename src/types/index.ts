@@ -102,6 +102,8 @@ export interface DataLayer {
   getAvailableSources?(): string[];
   /** Return the currently active source id */
   getActiveSource?(): string;
+  /** Return all active source ids for merged-provider layers */
+  getActiveSources?(): string[];
   /** Switch the live provider for the layer */
   setActiveSource?(sourceId: string): Promise<void> | void;
 }

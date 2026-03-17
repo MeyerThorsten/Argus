@@ -8,10 +8,11 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DB_PATH = path.join(__dirname, '..', 'data', 'argus-history.db');
+const DEFAULT_SNAPSHOT_SOURCE = 'merged';
 
 let db: Database.Database | null = null;
 
-export type StoreName = 'satellites' | 'aircraft' | 'military';
+export type StoreName = 'satellites' | 'aircraft' | 'military' | 'traffic' | 'cctv';
 
 export function getDB(): Database.Database {
   if (db) return db;
@@ -29,6 +30,7 @@ export function getDB(): Database.Database {
     CREATE TABLE IF NOT EXISTS snapshots (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       store TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT '${DEFAULT_SNAPSHOT_SOURCE}',
       timestamp INTEGER NOT NULL,
       entity_count INTEGER NOT NULL,
       data TEXT NOT NULL,
@@ -42,17 +44,32 @@ export function getDB(): Database.Database {
       ON snapshots(timestamp);
   `);
 
+  const columns = db.prepare('PRAGMA table_info(snapshots)').all() as Array<{ name: string }>;
+  if (!columns.some((column) => column.name === 'source')) {
+    db.exec(`ALTER TABLE snapshots ADD COLUMN source TEXT NOT NULL DEFAULT '${DEFAULT_SNAPSHOT_SOURCE}'`);
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_snapshots_store_source_time
+      ON snapshots(store, source, timestamp);
+  `);
+
   return db;
 }
 
 // ── Write ──
 
-export function storeSnapshot(store: StoreName, data: unknown[]): void {
+export function storeSnapshot(
+  store: StoreName,
+  data: unknown[],
+  source: string = DEFAULT_SNAPSHOT_SOURCE,
+  timestamp: number = Date.now(),
+): void {
   const database = getDB();
   const stmt = database.prepare(
-    'INSERT INTO snapshots (store, timestamp, entity_count, data) VALUES (?, ?, ?, ?)',
+    'INSERT INTO snapshots (store, source, timestamp, entity_count, data) VALUES (?, ?, ?, ?, ?)',
   );
-  stmt.run(store, Date.now(), data.length, JSON.stringify(data));
+  stmt.run(store, source, timestamp, data.length, JSON.stringify(data));
 }
 
 // ── Read ──
@@ -60,6 +77,7 @@ export function storeSnapshot(store: StoreName, data: unknown[]): void {
 export interface SnapshotRow {
   id: number;
   store: string;
+  source: string;
   timestamp: number;
   entity_count: number;
   data: string; // JSON
@@ -70,40 +88,45 @@ export function getSnapshots(
   from: number,
   to: number,
   limit = 1000,
+  source: string = DEFAULT_SNAPSHOT_SOURCE,
 ): SnapshotRow[] {
   const database = getDB();
   return database
     .prepare(
-      'SELECT id, store, timestamp, entity_count, data FROM snapshots WHERE store = ? AND timestamp BETWEEN ? AND ? ORDER BY timestamp ASC LIMIT ?',
+      'SELECT id, store, source, timestamp, entity_count, data FROM snapshots WHERE store = ? AND source = ? AND timestamp BETWEEN ? AND ? ORDER BY timestamp ASC LIMIT ?',
     )
-    .all(store, from, to, limit) as SnapshotRow[];
+    .all(store, source, from, to, limit) as SnapshotRow[];
 }
 
-export function getSnapshotAt(store: StoreName, timestamp: number): SnapshotRow | null {
+export function getSnapshotAt(
+  store: StoreName,
+  timestamp: number,
+  source: string = DEFAULT_SNAPSHOT_SOURCE,
+): SnapshotRow | null {
   const database = getDB();
   const row = database
     .prepare(
-      'SELECT id, store, timestamp, entity_count, data FROM snapshots WHERE store = ? AND timestamp <= ? ORDER BY timestamp DESC LIMIT 1',
+      'SELECT id, store, source, timestamp, entity_count, data FROM snapshots WHERE store = ? AND source = ? AND timestamp <= ? ORDER BY timestamp DESC LIMIT 1',
     )
-    .get(store, timestamp) as SnapshotRow | undefined;
+    .get(store, source, timestamp) as SnapshotRow | undefined;
   return row ?? null;
 }
 
-export function getSnapshotCount(store: StoreName): number {
+export function getSnapshotCount(store: StoreName, source: string = DEFAULT_SNAPSHOT_SOURCE): number {
   const database = getDB();
   const row = database
-    .prepare('SELECT COUNT(*) as cnt FROM snapshots WHERE store = ?')
-    .get(store) as { cnt: number };
+    .prepare('SELECT COUNT(*) as cnt FROM snapshots WHERE store = ? AND source = ?')
+    .get(store, source) as { cnt: number };
   return row.cnt;
 }
 
-export function getTimeRange(store: StoreName): { oldest: number; newest: number } | null {
+export function getTimeRange(store: StoreName, source: string = DEFAULT_SNAPSHOT_SOURCE): { oldest: number; newest: number } | null {
   const database = getDB();
   const row = database
     .prepare(
-      'SELECT MIN(timestamp) as oldest, MAX(timestamp) as newest FROM snapshots WHERE store = ?',
+      'SELECT MIN(timestamp) as oldest, MAX(timestamp) as newest FROM snapshots WHERE store = ? AND source = ?',
     )
-    .get(store) as { oldest: number | null; newest: number | null };
+    .get(store, source) as { oldest: number | null; newest: number | null };
   if (!row.oldest || !row.newest) return null;
   return { oldest: row.oldest, newest: row.newest };
 }
@@ -112,7 +135,7 @@ export function getStorageStats(): Record<
   StoreName,
   { count: number; range: { oldest: number; newest: number } | null }
 > {
-  const stores: StoreName[] = ['satellites', 'aircraft', 'military'];
+  const stores: StoreName[] = ['satellites', 'aircraft', 'military', 'traffic', 'cctv'];
   const stats = {} as Record<StoreName, { count: number; range: { oldest: number; newest: number } | null }>;
   for (const store of stores) {
     stats[store] = {
@@ -121,6 +144,43 @@ export function getStorageStats(): Record<
     };
   }
   return stats;
+}
+
+export function getCoverage(
+  store: StoreName,
+  from: number,
+  to: number,
+  buckets: number = 100,
+  source: string = 'merged',
+): { start: number; end: number; count: number }[] {
+  const database = getDB();
+  const bucketSize = Math.max(1, Math.floor((to - from) / buckets));
+  const result: { start: number; end: number; count: number }[] = [];
+
+  // Use a single SQL query with integer division for bucketing
+  const rows = database
+    .prepare(
+      `SELECT
+        (timestamp - ?) / ? AS bucket,
+        COUNT(*) AS count
+      FROM snapshots
+      WHERE store = ? AND source = ? AND timestamp BETWEEN ? AND ?
+      GROUP BY bucket
+      ORDER BY bucket ASC`
+    )
+    .all(from, bucketSize, store, source, from, to) as { bucket: number; count: number }[];
+
+  // Convert bucket indices to time ranges
+  const rowMap = new Map(rows.map((r) => [r.bucket, r.count]));
+  for (let i = 0; i < buckets; i++) {
+    result.push({
+      start: from + i * bucketSize,
+      end: from + (i + 1) * bucketSize,
+      count: rowMap.get(i) ?? 0,
+    });
+  }
+
+  return result;
 }
 
 // ── Compaction ──
@@ -163,22 +223,23 @@ function thinSnapshots(
   to: number,
   intervalMs: number,
 ): number {
-  const stores: StoreName[] = ['satellites', 'aircraft', 'military'];
+  const stores: StoreName[] = ['satellites', 'aircraft', 'military', 'traffic', 'cctv'];
   let deleted = 0;
 
   for (const store of stores) {
     const rows = database
       .prepare(
-        'SELECT id, timestamp FROM snapshots WHERE store = ? AND timestamp BETWEEN ? AND ? ORDER BY timestamp ASC',
+        'SELECT id, source, timestamp FROM snapshots WHERE store = ? AND timestamp BETWEEN ? AND ? ORDER BY source ASC, timestamp ASC',
       )
-      .all(store, from, to) as { id: number; timestamp: number }[];
+      .all(store, from, to) as { id: number; source: string; timestamp: number }[];
 
-    let lastKept = 0;
+    const lastKeptBySource = new Map<string, number>();
     const toDelete: number[] = [];
 
     for (const row of rows) {
+      const lastKept = lastKeptBySource.get(row.source) ?? 0;
       if (row.timestamp - lastKept >= intervalMs) {
-        lastKept = row.timestamp;
+        lastKeptBySource.set(row.source, row.timestamp);
       } else {
         toDelete.push(row.id);
       }

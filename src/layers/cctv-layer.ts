@@ -3,8 +3,10 @@ import type { DataLayer } from '../types';
 import { LOCAL_API_BASE } from '../config/api';
 import { showEntityInfo } from '../ui/entity-info-panel';
 import { boundsToBbox, getViewBounds } from '../utils/view-bounds';
+import { persistLocalSnapshot } from '../utils/local-snapshots';
 
 type CCTVSource = 'nyc-dot' | 'usgs-nims' | '511ny';
+const CCTV_SOURCES: CCTVSource[] = ['nyc-dot', 'usgs-nims', '511ny'];
 
 interface CCTVCamera {
   id: string;
@@ -82,7 +84,6 @@ export default class CCTVLayer implements DataLayer {
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private imageCache: Map<string, HTMLCanvasElement> = new Map();
   private billboardMap: Map<string, Cesium.Billboard> = new Map();
-  private activeSource: CCTVSource = 'nyc-dot';
   private nimsCatalog: CCTVCamera[] = [];
   private nimsLoaded = false;
   private cameraChangeRemover: (() => void) | null = null;
@@ -129,7 +130,7 @@ export default class CCTVLayer implements DataLayer {
 
     this.visibleCameras = await this.loadVisibleCameras();
     this.renderVisibleCameras();
-    await this.refreshPreviewImages(this.visibleCameras.slice(0, this.activeSource === 'nyc-dot' ? 4 : 8));
+    await this.refreshPreviewImages(this.visibleCameras.slice(0, 12));
   }
 
   destroy(): void {
@@ -158,26 +159,11 @@ export default class CCTVLayer implements DataLayer {
   }
 
   getAvailableSources(): string[] {
-    return ['nyc-dot', 'usgs-nims', '511ny'];
+    return CCTV_SOURCES;
   }
 
-  getActiveSource(): string {
-    return this.activeSource;
-  }
-
-  async setActiveSource(sourceId: string): Promise<void> {
-    if (sourceId !== 'nyc-dot' && sourceId !== 'usgs-nims' && sourceId !== '511ny') return;
-    if (sourceId === this.activeSource) return;
-
-    this.activeSource = sourceId;
-    this.visibleCameras = [];
-    this.billboardMap.clear();
-    if (this.billboards) this.billboards.removeAll();
-    if (this.labels) this.labels.removeAll();
-
-    if (this.enabled) {
-      await this.update();
-    }
+  getActiveSources(): string[] {
+    return CCTV_SOURCES;
   }
 
   private startRefresh(): void {
@@ -227,17 +213,33 @@ export default class CCTVLayer implements DataLayer {
     if (!this.viewer) return [];
     const bounds = getViewBounds(this.viewer);
 
-    if (this.activeSource === 'nyc-dot') {
-      return this.sortAndLimit(bounds, NYC_CAMERAS);
+    const [nycCameras, nimsCameras, stateCameras] = await Promise.all([
+      Promise.resolve(this.sortAndLimit(bounds, NYC_CAMERAS)),
+      this.loadNimsVisibleCameras(bounds),
+      this.load511NyVisibleCameras(bounds),
+    ]);
+
+    persistLocalSnapshot('cctv', 'nyc-dot', nycCameras, 60_000);
+    persistLocalSnapshot('cctv', 'usgs-nims', nimsCameras, 60_000);
+    persistLocalSnapshot('cctv', '511ny', stateCameras, 60_000);
+
+    const merged = [...nycCameras, ...nimsCameras, ...stateCameras];
+    const deduped = new Map<string, CCTVCamera>();
+    for (const camera of merged) {
+      deduped.set(`${camera.source}:${camera.id}`, camera);
     }
 
-    if (this.activeSource === 'usgs-nims') {
-      if (!this.nimsLoaded) {
-        await this.loadNimsCatalog();
-      }
-      return this.sortAndLimit(bounds, this.nimsCatalog);
-    }
+    return this.sortAndLimit(bounds, Array.from(deduped.values()));
+  }
 
+  private async loadNimsVisibleCameras(bounds: ReturnType<typeof getViewBounds>): Promise<CCTVCamera[]> {
+    if (!this.nimsLoaded) {
+      await this.loadNimsCatalog();
+    }
+    return this.sortAndLimit(bounds, this.nimsCatalog);
+  }
+
+  private async load511NyVisibleCameras(bounds: ReturnType<typeof getViewBounds>): Promise<CCTVCamera[]> {
     if (!bounds) return [];
 
     try {

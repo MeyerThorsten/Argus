@@ -101,6 +101,27 @@ export async function flyToLandmark(id: string): Promise<void> {
   });
 }
 
+export async function flyToHome(): Promise<void> {
+  if (flying || !viewer) return;
+
+  flying = true;
+  onFlightChange?.('HOME');
+
+  return new Promise<void>((resolve) => {
+    viewer!.camera.flyTo({
+      destination: Cesium.Cartesian3.fromDegrees(10, 30, 20_000_000),
+      orientation: {
+        heading: 0,
+        pitch: Cesium.Math.toRadians(-90),
+        roll: 0,
+      },
+      duration: 2.0,
+      complete: () => { flying = false; currentTarget = null; onFlightChange?.(null); resolve(); },
+      cancel: () => { flying = false; currentTarget = null; onFlightChange?.(null); resolve(); },
+    });
+  });
+}
+
 export async function flyToCoordinates(
   lat: number,
   lng: number,

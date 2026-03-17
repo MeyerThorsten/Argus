@@ -14,6 +14,7 @@ import {
 } from 'cesium';
 import type { DataLayer } from '../types';
 import { showEntityInfo, hideEntityInfo } from '../ui/entity-info-panel';
+import { persistLocalSnapshot } from '../utils/local-snapshots';
 
 // ── TLE Parsing & Propagation ──
 
@@ -329,6 +330,9 @@ export default class SatelliteLayer implements DataLayer {
         return true;
       });
       console.log(`%c[SATELLITE] Live data loaded: ${this.tleRecords.length} satellites`, 'color: #00ffff;');
+      const snapshots = this.getSnapshotData();
+      persistLocalSnapshot('satellites', 'tle-api', snapshots, 55_000);
+      persistLocalSnapshot('satellites', 'merged', snapshots, 55_000);
     } else if (this.tleRecords.length === 0) {
       console.warn('[SATELLITE] No data from TLE API');
       return;
