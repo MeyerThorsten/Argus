@@ -4,6 +4,7 @@ import {
   Cartesian3,
   Color,
   LabelCollection,
+  Material,
   NearFarScalar,
   PolylineCollection,
   ScreenSpaceEventHandler,
@@ -166,7 +167,13 @@ export default class NWSAlertsLayer implements DataLayer {
 
     this.billboards.removeAll();
     this.labels.removeAll();
-    this.outlines.removeAll();
+    // Recreate outlines collection — removeAll() crashes on polylines with materials
+    if (this.viewer) {
+      this.viewer.scene.primitives.remove(this.outlines);
+      this.outlines = new PolylineCollection();
+      this.outlines.show = this.enabled;
+      this.viewer.scene.primitives.add(this.outlines);
+    }
 
     for (let i = 0; i < this.alerts.length; i++) {
       const alert = this.alerts[i];
@@ -207,7 +214,7 @@ export default class NWSAlertsLayer implements DataLayer {
         this.outlines.add({
           positions: Cartesian3.fromDegreesArray(ringToDegreesArray(ring, true)),
           width: 1.4,
-          material: color.withAlpha(0.42),
+          material: Material.fromType('Color', { color: color.withAlpha(0.42) }),
         });
       }
     }
