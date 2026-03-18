@@ -124,7 +124,7 @@ async function executeSearch(query: string): Promise<void> {
 
   // Easter eggs / known targets
   const KNOWN_TARGETS: Record<string, { lat: number; lng: number; name: string }> = {
-    'thorsten meyer': { lat: 47.7697, lng: 11.3219, name: 'THORSTEN MEYER — IFFELDORF' },
+    // Add your own easter egg: 'your name': { lat: 0, lng: 0, name: 'YOUR NAME — LOCATION' },
     'elon musk': { lat: 25.9975, lng: -97.1572, name: 'ELON MUSK — SPACEX STARBASE, BOCA CHICA' },
     'tim cook': { lat: 37.3349, lng: -122.0090, name: 'TIM COOK — APPLE PARK, CUPERTINO' },
     'mark zuckerberg': { lat: 37.4850, lng: -122.1484, name: 'MARK ZUCKERBERG — META HQ, MENLO PARK' },
